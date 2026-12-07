@@ -1,10 +1,9 @@
 /* oxlint-disable no-await-in-loop -- Hook lifecycle order is part of the public contract. */
-import type { DBFieldAttribute } from '@better-auth/core/db'
 import type { Where } from '@better-auth/core/db/adapter'
 
 import { digest } from './canonical'
 import { listRecords, validateList } from './list'
-import { baseFields, fail, object, prepare, present, storageValue, tableName } from './schema'
+import { fail, filterOperators, object, prepare, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
 import { lookupSubmission, submissionToken } from './submission'
 import type { ContactAdapter } from './submission'
 import type {
@@ -107,7 +106,7 @@ function revision(target: Target, record: StoredRecord) {
 function scope(definition: ContactModel, value: unknown): Where[] {
     if (!object(value) || Object.keys(value).length !== 1 || !Array.isArray(value.where) || value.where.length > 20)
         fail('SCOPE', 'List policy must return a bounded declarative AND scope')
-    const fields: Record<string, DBFieldAttribute> = { id: { type: 'string' }, ...baseFields, ...definition.fields }
+    const fields = recordFields(definition.fields)
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every term is checked below before becoming a DB predicate.
     return (value as Scope).where.map((term) => {
         if (
@@ -117,10 +116,10 @@ function scope(definition: ContactModel, value: unknown): Where[] {
         )
             fail('SCOPE', 'Unsupported list scope')
         const field = fields[term.field]!
-        if (field.transform || !['string', 'number', 'date', 'boolean'].includes(String(field.type)))
+        if (field.transform || !scalarTypes.has(String(field.type)))
             fail('SCOPE', 'Scope requires an untransformed scalar column')
         const operator = term.operator ?? 'eq'
-        if (!['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte'].includes(operator))
+        if (!filterOperators.has(operator))
             fail('SCOPE', 'Unsupported list scope operator')
         if (operator === 'in') {
             if (
@@ -146,6 +145,16 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
     if (maxPage > 1000 || maxBulk > 100) throw new Error('Contact page/bulk limits exceed supported bounds')
     // Bounded by configured models, covering direct API and HTTP alike. Apps can add a distributed guard.
     const windows = new Map<string, { start: number; count: number }>()
+    function checkRateLimit(bucket: string, now: number) {
+        if (windows.size > 10_000) {
+            for (const [key, entry] of windows) if (now - entry.start >= 60_000) windows.delete(key)
+        }
+        const window = windows.get(bucket)
+        if (!window || now - window.start >= 60_000) windows.set(bucket, { start: now, count: 1 })
+        else if (window.count >= createsPerMinute)
+            fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
+        else window.count++
+    }
     function model(name: string): ContactModel {
         if (!Object.hasOwn(options.models, name)) fail('MODEL', 'Unknown contact model')
         return options.models[name]!
@@ -219,17 +228,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             return { model: body.model, id: record.id, accepted: true as const, replayed: true as const }
         }
         if (existing) return replay(existing)
-        const bucket = `${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`
-        if (windows.size > 10_000) {
-            for (const [key, entry] of windows) if (now - entry.start >= 60_000) windows.delete(key)
-        }
-        const window = windows.get(bucket)
-        if (!window || now - window.start >= 60_000) windows.set(bucket, { start: now, count: 1 })
-        else {
-            if (window.count >= createsPerMinute)
-                fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
-            window.count++
-        }
+        checkRateLimit(`${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`, now)
         const entering = definition.states[state]!.hooks
         await before(
             [

@@ -30,6 +30,11 @@ const reserved = new Set(
     ),
 )
 export const tableName = (model: string) => `contact_${model}`
+export const scalarTypes = new Set(['string', 'number', 'date', 'boolean'])
+export const filterOperators = new Set(['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte'])
+export function recordFields(fields: ContactFields): Record<string, DBFieldAttribute> {
+    return { id: { type: 'string' }, ...baseFields, ...fields }
+}
 const normalized = (name: string) => name.replace(/([a-z0-9])([A-Z])/gu, '$1_$2').toLowerCase()
 function applicationFields(fields: ContactFields): ContactFields {
     return Object.fromEntries(

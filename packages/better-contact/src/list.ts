@@ -2,18 +2,18 @@ import type { DBFieldAttribute } from '@better-auth/core/db'
 import type { DBAdapter, Where } from '@better-auth/core/db/adapter'
 
 import { digest, pack, unpack } from './canonical'
-import { baseFields, fail, object, present, storageValue, tableName } from './schema'
+import { fail, filterOperators, object, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
 import type { ContactModel, ListQuery, StoredRecord } from './types'
 
 function scalar(definition: ContactModel, name: string): DBFieldAttribute {
-    const fields: Record<string, DBFieldAttribute> = { id: { type: 'string' }, ...baseFields, ...definition.fields }
+    const fields = recordFields(definition.fields)
     const field = Object.hasOwn(fields, name) ? fields[name] : undefined
     if (
         !field ||
         field.returned === false ||
         field.transform ||
         field.validator?.output ||
-        !['string', 'number', 'date', 'boolean'].includes(String(field.type))
+        !scalarTypes.has(String(field.type))
     )
         fail('QUERY', 'Contact list queries require visible, untransformed scalar fields')
     return field
@@ -75,7 +75,7 @@ export async function listRecords(
         if (!definition.list?.filters?.includes(term.field)) fail('QUERY', 'Contact filter not enabled')
         const field = scalar(definition, term.field)
         const operator = term.operator ?? 'eq'
-        if (!['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte'].includes(operator))
+        if (!filterOperators.has(operator))
             fail('QUERY', 'Unsupported contact filter')
         const value =
             operator === 'in'
