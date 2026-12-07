@@ -194,7 +194,10 @@ export function object(value: unknown): value is Record<string, unknown> {
     )
 }
 
-function jsonValue(value: unknown, seen = new Set<object>()): boolean {
+const maxJsonDepth = 20
+const maxJsonNodes = 10_000
+function jsonValue(value: unknown, seen = new Set<object>(), depth = 0, budget = { count: 0 }): boolean {
+    if (depth > maxJsonDepth || ++budget.count > maxJsonNodes) return false
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
     if (typeof value === 'number') return Number.isFinite(value)
     if (typeof value !== 'object' || seen.has(value)) return false
@@ -203,11 +206,11 @@ function jsonValue(value: unknown, seen = new Set<object>()): boolean {
     if (Array.isArray(value))
         valid =
             Reflect.ownKeys(value).length === value.length + 1 &&
-            Array.from(value).every((item) => jsonValue(item, seen))
+            Array.from(value).every((item) => jsonValue(item, seen, depth + 1, budget))
     else if (object(value))
         valid =
             Reflect.ownKeys(value).length === Object.keys(value).length &&
-            Object.values(value).every((item) => jsonValue(item, seen))
+            Object.values(value).every((item) => jsonValue(item, seen, depth + 1, budget))
     seen.delete(value)
     return valid
 }
@@ -271,7 +274,7 @@ export async function prepare(
         // Passing them explicitly prevents the adapter from running their factories a second time.
         let generated = false
         if (
-            (value === undefined || (value === null && field.required === true)) &&
+            (value === undefined || (value === null && field.required !== false)) &&
             mode === 'create' &&
             field.defaultValue !== undefined
         ) {
@@ -314,9 +317,13 @@ export async function present(fields: ContactFields, row: StoredRecord) {
         if (field.returned === false) continue
         let value = row[key]
         if (field.validator?.output) {
-            const validated = await field.validator.output['~standard'].validate(value)
-            if (validated.issues) fail('OUTPUT', 'Stored contact field failed output validation')
-            value = validated.value
+            try {
+                const validated = await field.validator.output['~standard'].validate(value)
+                if (validated.issues) fail('OUTPUT', 'Stored contact field failed output validation')
+                value = validated.value
+            } catch {
+                fail('OUTPUT', 'Stored contact field failed output validation')
+            }
         }
         output[key] = value
     }
