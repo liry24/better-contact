@@ -127,3 +127,28 @@ it('bounds date metadata and preserves accepted identities for mutations and par
         ],
     })
 })
+
+it('supports relative same-origin contact routes when baseURL is omitted and 100-row list metadata', () => {
+    expect(isContactRequest('/api/auth/contact/feedback/create', undefined)).toBe(true)
+    expect(isContactRequest('/contact/create', '')).toBe(true)
+    expect(isContactRequest('https://elsewhere.test/api/auth/contact/create', undefined)).toBe(false)
+    expect(isContactRequest('/api/auth/sign-in/email', undefined)).toBe(false)
+    const responseHeaders = new Headers()
+    const context = {
+        responseHeaders,
+        setHeader: (name: string, value: string) => {
+            responseHeaders.set(name, value)
+        },
+    }
+    const page = {
+        model: 'feedback',
+        records: Array.from({ length: 100 }, (_, i) => ({
+            id: `row_${i}`,
+            createdAt: new Date(iso),
+            updatedAt: new Date(iso),
+        })),
+        nextCursor: null,
+    }
+    expect(contactResponse(context, page)).toBe(page)
+    expect(responseHeaders.get(dateHeader)!.length).toBeLessThanOrEqual(dateHeaderLimit)
+})

@@ -1,20 +1,19 @@
-/* oxlint-disable no-await-in-loop -- The adapter supports one sort column; disjoint ordered groups preserve the ID tie-breaker. */
 import type { DBFieldAttribute } from '@better-auth/core/db'
 import type { DBAdapter, Where } from '@better-auth/core/db/adapter'
 
 import { digest, pack, unpack } from './canonical'
-import { baseFields, fail, object, present, storageValue, tableName } from './schema'
+import { fail, filterOperators, object, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
 import type { ContactModel, ListQuery, StoredRecord } from './types'
 
 function scalar(definition: ContactModel, name: string): DBFieldAttribute {
-    const fields: Record<string, DBFieldAttribute> = { id: { type: 'string' }, ...baseFields, ...definition.fields }
+    const fields = recordFields(definition.fields)
     const field = Object.hasOwn(fields, name) ? fields[name] : undefined
     if (
         !field ||
         field.returned === false ||
         field.transform ||
         field.validator?.output ||
-        !['string', 'number', 'date', 'boolean'].includes(String(field.type))
+        !scalarTypes.has(String(field.type))
     )
         fail('QUERY', 'Contact list queries require visible, untransformed scalar fields')
     return field
@@ -38,6 +37,28 @@ function queryValue(field: DBFieldAttribute, value: unknown): Where['value'] {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- scalar and storageValue restrict the native predicate type.
     return parsed as Where['value']
 }
+function sameKey(a: Where['value'], b: Where['value']): boolean {
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
+    return a === b
+}
+function orderTies(rows: StoredRecord[], field: DBFieldAttribute, key: string, direction: 'asc' | 'desc') {
+    const ordered: StoredRecord[] = []
+    let index = 0
+    while (index < rows.length) {
+        const value = queryValue(field, rows[index]![key])
+        let end = index + 1
+        while (end < rows.length && sameKey(queryValue(field, rows[end]![key]), value)) end++
+        const group = rows.slice(index, end)
+        if (group.length > 1)
+            group.sort((left, right) => {
+                const cmp = left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+                return direction === 'asc' ? cmp : -cmp
+            })
+        ordered.push(...group)
+        index = end
+    }
+    return ordered
+}
 export async function listRecords(
     adapter: Pick<DBAdapter, 'findMany' | 'count'>,
     definition: ContactModel,
@@ -54,8 +75,7 @@ export async function listRecords(
         if (!definition.list?.filters?.includes(term.field)) fail('QUERY', 'Contact filter not enabled')
         const field = scalar(definition, term.field)
         const operator = term.operator ?? 'eq'
-        if (!['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte'].includes(operator))
-            fail('QUERY', 'Unsupported contact filter')
+        if (!filterOperators.has(operator)) fail('QUERY', 'Unsupported contact filter')
         const value =
             operator === 'in'
                 ? (() => {
@@ -121,35 +141,55 @@ export async function listRecords(
             })),
         )
     } else {
-        // No OR clause can escape the policy scope. Each group query carries every predicate.
-        let value = anchor?.value
-        while (rows.length <= limit) {
-            if (value === undefined) {
-                const next = await adapter.findMany<StoredRecord>({ model, where, limit: 1, sortBy: sort })
-                if (!next.length) break
-                value = queryValue(field, next[0]![sort.field])
-            }
-            const group = await adapter.findMany<StoredRecord>({
+        // Bounded to at most 3 queries per page while preserving policy scopes and deterministic ID tie-breaking.
+        if (anchor) {
+            rows.push(
+                ...(await adapter.findMany<StoredRecord>({
+                    model,
+                    where: [
+                        ...where,
+                        { field: sort.field, value: anchor.value },
+                        { field: 'id', operator, value: anchor.id },
+                    ],
+                    limit: limit + 1,
+                    sortBy: { field: 'id', direction: sort.direction },
+                })),
+            )
+        }
+        if (rows.length <= limit) {
+            const remaining = limit + 1 - rows.length
+            const batch = await adapter.findMany<StoredRecord>({
                 model,
                 where: [
                     ...where,
-                    { field: sort.field, value },
-                    ...(anchor ? [{ field: 'id', operator, value: anchor.id } satisfies Where] : []),
+                    ...(anchor ? [{ field: sort.field, operator, value: anchor.value } satisfies Where] : []),
                 ],
-                limit: limit + 1 - rows.length,
-                sortBy: { field: 'id', direction: sort.direction },
-            })
-            rows.push(...group)
-            if (rows.length > limit) break
-            const next = await adapter.findMany<StoredRecord>({
-                model,
-                where: [...where, { field: sort.field, operator, value }],
-                limit: 1,
+                limit: remaining,
                 sortBy: sort,
             })
-            if (!next.length) break
-            value = queryValue(field, next[0]![sort.field])
-            anchor = undefined
+            if (batch.length < remaining) {
+                rows.push(...orderTies(batch, field, sort.field, sort.direction))
+            } else {
+                const tailValue = queryValue(field, batch.at(-1)![sort.field])
+                const prefix: StoredRecord[] = []
+                const tailFallback: StoredRecord[] = []
+                for (const row of batch) {
+                    if (sameKey(queryValue(field, row[sort.field]), tailValue)) tailFallback.push(row)
+                    else prefix.push(row)
+                }
+                rows.push(...orderTies(prefix, field, sort.field, sort.direction))
+                const tailGroup = await adapter.findMany<StoredRecord>({
+                    model,
+                    where: [...where, { field: sort.field, value: tailValue }],
+                    limit: limit + 1 - rows.length,
+                    sortBy: { field: 'id', direction: sort.direction },
+                })
+                rows.push(
+                    ...(tailGroup.length
+                        ? tailGroup
+                        : orderTies(tailFallback, field, sort.field, sort.direction).slice(0, limit + 1 - rows.length)),
+                )
+            }
         }
     }
     const page = rows.slice(0, limit)

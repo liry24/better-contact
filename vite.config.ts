@@ -23,6 +23,7 @@ export default defineConfig({
                 files: ['test/**/*.ts'],
                 rules: {
                     'typescript/no-explicit-any': 'off',
+                    'typescript/no-meaningless-void-operator': 'off',
                     'typescript/no-unsafe-type-assertion': 'off',
                     'no-await-in-loop': 'off',
                 },

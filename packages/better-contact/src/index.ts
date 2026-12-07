@@ -146,7 +146,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                     shape(
                         z.strictObject({
                             model: identifier,
-                            cursor: z.string().min(1).max(131_072).optional(),
+                            cursor: z.string().min(1).max(8_192).optional(),
                             limit: z.number().int().positive().optional(),
                             filters: z
                                 .array(
@@ -154,13 +154,13 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                                         field: identifier,
                                         operator: z.enum(['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte']).optional(),
                                         value: z.union([
-                                            z.string(),
+                                            z.string().max(1_024),
                                             z.number().finite(),
                                             z.boolean(),
                                             z.date(),
                                             z.null(),
-                                            z.array(z.string()),
-                                            z.array(z.number().finite()),
+                                            z.array(z.string().max(1_024)).max(100),
+                                            z.array(z.number().finite()).max(100),
                                         ]),
                                     }),
                                 )

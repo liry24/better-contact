@@ -1,10 +1,19 @@
 /* oxlint-disable no-await-in-loop -- Hook lifecycle order is part of the public contract. */
-import type { DBFieldAttribute } from '@better-auth/core/db'
 import type { Where } from '@better-auth/core/db/adapter'
 
 import { digest } from './canonical'
 import { listRecords, validateList } from './list'
-import { baseFields, fail, object, prepare, present, storageValue, tableName } from './schema'
+import {
+    fail,
+    filterOperators,
+    object,
+    prepare,
+    present,
+    recordFields,
+    scalarTypes,
+    storageValue,
+    tableName,
+} from './schema'
 import { lookupSubmission, submissionToken } from './submission'
 import type { ContactAdapter } from './submission'
 import type {
@@ -32,20 +41,24 @@ function isolated<T extends AccessContext>(event: T): T {
     return copy
 }
 
-function context(
+function context<O extends Operation>(
     actor: Actor,
     name: string,
-    operation: Operation,
+    operation: O,
     record: StoredRecord | null,
     changes: Record<string, unknown> = {},
     targetState: string | null = null,
-): AccessContext {
+): AccessContext & { operation: O } {
     return { ...actor, model: name, operation, record, changes, targetState }
 }
 
-async function authorize(definition: ContactModel, event: AccessContext, managed = false) {
+async function authorize(
+    definition: ContactModel,
+    event: AccessContext & { operation: Exclude<Operation, 'list'> },
+    managed = false,
+) {
     if (managed) return
-    const policy = definition.access?.[event.operation === 'list' ? 'read' : event.operation]
+    const policy = definition.access?.[event.operation]
     const allowed: unknown = policy ? await policy(isolated(event)) : false
     if (allowed !== true) {
         if (event.record) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
@@ -103,7 +116,7 @@ function revision(target: Target, record: StoredRecord) {
 function scope(definition: ContactModel, value: unknown): Where[] {
     if (!object(value) || Object.keys(value).length !== 1 || !Array.isArray(value.where) || value.where.length > 20)
         fail('SCOPE', 'List policy must return a bounded declarative AND scope')
-    const fields: Record<string, DBFieldAttribute> = { id: { type: 'string' }, ...baseFields, ...definition.fields }
+    const fields = recordFields(definition.fields)
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every term is checked below before becoming a DB predicate.
     return (value as Scope).where.map((term) => {
         if (
@@ -113,11 +126,10 @@ function scope(definition: ContactModel, value: unknown): Where[] {
         )
             fail('SCOPE', 'Unsupported list scope')
         const field = fields[term.field]!
-        if (field.transform || !['string', 'number', 'date', 'boolean'].includes(String(field.type)))
+        if (field.transform || !scalarTypes.has(String(field.type)))
             fail('SCOPE', 'Scope requires an untransformed scalar column')
         const operator = term.operator ?? 'eq'
-        if (!['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte'].includes(operator))
-            fail('SCOPE', 'Unsupported list scope operator')
+        if (!filterOperators.has(operator)) fail('SCOPE', 'Unsupported list scope operator')
         if (operator === 'in') {
             if (
                 !Array.isArray(term.value) ||
@@ -142,6 +154,16 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
     if (maxPage > 1000 || maxBulk > 100) throw new Error('Contact page/bulk limits exceed supported bounds')
     // Bounded by configured models, covering direct API and HTTP alike. Apps can add a distributed guard.
     const windows = new Map<string, { start: number; count: number }>()
+    function checkRateLimit(bucket: string, now: number) {
+        if (windows.size > 10_000) {
+            for (const [key, entry] of windows) if (now - entry.start >= 60_000) windows.delete(key)
+        }
+        const window = windows.get(bucket)
+        if (!window || now - window.start >= 60_000) windows.set(bucket, { start: now, count: 1 })
+        else if (window.count >= createsPerMinute)
+            fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
+        else window.count++
+    }
     function model(name: string): ContactModel {
         if (!Object.hasOwn(options.models, name)) fail('MODEL', 'Unknown contact model')
         return options.models[name]!
@@ -179,13 +201,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             fail('IDEMPOTENCY_DISABLED', 'This model disables submission keys')
         const token = keyed ? await submissionToken(definition, actor, body.model, body.idempotencyKey) : null
         const now = Date.now()
-        const window = windows.get(body.model)
-        if (!window || now - window.start >= 60_000) windows.set(body.model, { start: now, count: 1 })
-        else {
-            if (window.count >= createsPerMinute)
-                fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
-            window.count++
-        }
+        checkRateLimit(`${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`, now)
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
         const defaults = { keys: [] as string[], replay: !!existing }
         const data = await prepare(definition.fields, body.data, 'create', false, maxBytes, defaults)
@@ -205,9 +221,9 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         const event = context(actor, body.model, 'create', null, existing ? submitted : data, state)
         await authorize(definition, event)
         await options.guard?.(isolated(event))
-        async function replay(record: StoredRecord) {
+        async function replay(record: StoredRecord, recheckAuth = false) {
             // Recheck policy after races too. A receipt never grants read/list access or returns row contents.
-            await authorize(definition, { ...event, changes: submitted })
+            if (recheckAuth) await authorize(definition, { ...event, changes: submitted })
             const replayPolicy = definition.idempotency && definition.idempotency.replay
             const permitted: unknown = replayPolicy
                 ? await replayPolicy(isolated({ ...event, record, changes: submitted }))
@@ -255,7 +271,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                     /* Outcome remains uncertain. */
                 }
             }
-            if (winner) return replay(winner)
+            if (winner) return replay(winner, true)
             throw error
         }
         const hooks = await after(

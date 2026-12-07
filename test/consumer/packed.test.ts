@@ -68,7 +68,7 @@ it('verifies one exact MIT-licensed tarball with real auth, CLI, types and brows
             : ['bun', 'npm', 'pnpm']
         const versions = process.env.CONTACT_BETTER_AUTH_VERSION
             ? [process.env.CONTACT_BETTER_AUTH_VERSION]
-            : ['1.7.0', '^1.7.0']
+            : ['1.7.29', '^1.7.29']
         for (const { manager, version } of managers.flatMap((packageManager) =>
             versions.map((authVersion) => ({ manager: packageManager, version: authVersion })),
         )) {
@@ -120,8 +120,8 @@ it('verifies one exact MIT-licensed tarball with real auth, CLI, types and brows
                 await readFile(join(consumer, 'node_modules/@better-auth/core/package.json'), 'utf8'),
             ) as { version: string }
             expect(installedAuth.version).toBe(installedCore.version)
-            expect(version === '1.7.0' ? installedAuth.version : installedCore.version).toBe(
-                version === '1.7.0' ? '1.7.0' : installedAuth.version,
+            expect(version === '1.7.29' ? installedAuth.version : installedCore.version).toBe(
+                version === '1.7.29' ? '1.7.29' : installedAuth.version,
             )
             for (const entry of entries.filter((name) => name.startsWith('package/dist/') && !name.endsWith('/'))) {
                 expect(await readFile(join(installed, entry.slice('package/'.length)), 'utf8')).toBe(

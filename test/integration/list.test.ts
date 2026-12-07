@@ -136,3 +136,44 @@ it('keeps query capabilities opt-in and rejects unsafe configured fields', async
         app.close()
     }
 })
+
+it('lists 100 uniquely timestamped rows on non-id sort without exceeding header or query bounds', async () => {
+    const app = await setup({
+        limits: { createsPerMinute: 200 },
+        models: {
+            feedback: {
+                idempotency: false as const,
+                fields: { text: { type: 'string' } },
+                states: { received: { default: true } },
+                list: { orderBy: ['createdAt'] },
+                access: {
+                    create: () => true,
+                    list: () => ({ where: [] }),
+                },
+            },
+        },
+    })
+    try {
+        for (let i = 0; i < 100; i++) {
+            const created = await app.auth.api.createContact({
+                body: { model: 'feedback', data: { text: `item-${i}` } },
+            })
+            app.database
+                .prepare('UPDATE contact_feedback SET createdAt=? WHERE id=?')
+                .run(new Date(1_700_000_000_000 + i * 1000).toISOString(), created.id)
+        }
+        const response = await app.request('list', {
+            model: 'feedback',
+            limit: 100,
+            orderBy: { field: 'createdAt', direction: 'desc' },
+        })
+        expect(response.status).toBe(200)
+        const page = (await response.json()) as { records: { text: string }[]; nextCursor: string | null }
+        expect(page.records).toHaveLength(100)
+        expect(page.records[0]?.text).toBe('item-99')
+        expect(page.records[99]?.text).toBe('item-0')
+        expect(page.nextCursor).toBeNull()
+    } finally {
+        app.close()
+    }
+})
