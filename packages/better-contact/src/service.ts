@@ -179,13 +179,6 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             fail('IDEMPOTENCY_DISABLED', 'This model disables submission keys')
         const token = keyed ? await submissionToken(definition, actor, body.model, body.idempotencyKey) : null
         const now = Date.now()
-        const window = windows.get(body.model)
-        if (!window || now - window.start >= 60_000) windows.set(body.model, { start: now, count: 1 })
-        else {
-            if (window.count >= createsPerMinute)
-                fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
-            window.count++
-        }
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
         const defaults = { keys: [] as string[], replay: !!existing }
         const data = await prepare(definition.fields, body.data, 'create', false, maxBytes, defaults)
@@ -222,6 +215,17 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             return { model: body.model, id: record.id, accepted: true as const, replayed: true as const }
         }
         if (existing) return replay(existing)
+        const bucket = `${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`
+        if (windows.size > 10_000) {
+            for (const [key, entry] of windows) if (now - entry.start >= 60_000) windows.delete(key)
+        }
+        const window = windows.get(bucket)
+        if (!window || now - window.start >= 60_000) windows.set(bucket, { start: now, count: 1 })
+        else {
+            if (window.count >= createsPerMinute)
+                fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
+            window.count++
+        }
         const entering = definition.states[state]!.hooks
         await before(
             [
