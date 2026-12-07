@@ -32,20 +32,24 @@ function isolated<T extends AccessContext>(event: T): T {
     return copy
 }
 
-function context(
+function context<O extends Operation>(
     actor: Actor,
     name: string,
-    operation: Operation,
+    operation: O,
     record: StoredRecord | null,
     changes: Record<string, unknown> = {},
     targetState: string | null = null,
-): AccessContext {
+): AccessContext & { operation: O } {
     return { ...actor, model: name, operation, record, changes, targetState }
 }
 
-async function authorize(definition: ContactModel, event: AccessContext, managed = false) {
+async function authorize(
+    definition: ContactModel,
+    event: AccessContext & { operation: Exclude<Operation, 'list'> },
+    managed = false,
+) {
     if (managed) return
-    const policy = definition.access?.[event.operation === 'list' ? 'read' : event.operation]
+    const policy = definition.access?.[event.operation]
     const allowed: unknown = policy ? await policy(isolated(event)) : false
     if (allowed !== true) {
         if (event.record) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
@@ -198,9 +202,9 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         const event = context(actor, body.model, 'create', null, existing ? submitted : data, state)
         await authorize(definition, event)
         await options.guard?.(isolated(event))
-        async function replay(record: StoredRecord) {
+        async function replay(record: StoredRecord, recheckAuth = false) {
             // Recheck policy after races too. A receipt never grants read/list access or returns row contents.
-            await authorize(definition, { ...event, changes: submitted })
+            if (recheckAuth) await authorize(definition, { ...event, changes: submitted })
             const replayPolicy = definition.idempotency && definition.idempotency.replay
             const permitted: unknown = replayPolicy
                 ? await replayPolicy(isolated({ ...event, record, changes: submitted }))
@@ -259,7 +263,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                     /* Outcome remains uncertain. */
                 }
             }
-            if (winner) return replay(winner)
+            if (winner) return replay(winner, true)
             throw error
         }
         const hooks = await after(
