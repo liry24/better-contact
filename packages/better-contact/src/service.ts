@@ -3,7 +3,17 @@ import type { Where } from '@better-auth/core/db/adapter'
 
 import { digest } from './canonical'
 import { listRecords, validateList } from './list'
-import { fail, filterOperators, object, prepare, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
+import {
+    fail,
+    filterOperators,
+    object,
+    prepare,
+    present,
+    recordFields,
+    scalarTypes,
+    storageValue,
+    tableName,
+} from './schema'
 import { lookupSubmission, submissionToken } from './submission'
 import type { ContactAdapter } from './submission'
 import type {
@@ -119,8 +129,7 @@ function scope(definition: ContactModel, value: unknown): Where[] {
         if (field.transform || !scalarTypes.has(String(field.type)))
             fail('SCOPE', 'Scope requires an untransformed scalar column')
         const operator = term.operator ?? 'eq'
-        if (!filterOperators.has(operator))
-            fail('SCOPE', 'Unsupported list scope operator')
+        if (!filterOperators.has(operator)) fail('SCOPE', 'Unsupported list scope operator')
         if (operator === 'in') {
             if (
                 !Array.isArray(term.value) ||
@@ -192,6 +201,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             fail('IDEMPOTENCY_DISABLED', 'This model disables submission keys')
         const token = keyed ? await submissionToken(definition, actor, body.model, body.idempotencyKey) : null
         const now = Date.now()
+        checkRateLimit(`${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`, now)
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
         const defaults = { keys: [] as string[], replay: !!existing }
         const data = await prepare(definition.fields, body.data, 'create', false, maxBytes, defaults)
@@ -228,7 +238,6 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             return { model: body.model, id: record.id, accepted: true as const, replayed: true as const }
         }
         if (existing) return replay(existing)
-        checkRateLimit(`${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`, now)
         const entering = definition.states[state]!.hooks
         await before(
             [

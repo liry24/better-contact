@@ -68,7 +68,7 @@ it('verifies one exact MIT-licensed tarball with real auth, CLI, types and brows
             : ['bun', 'npm', 'pnpm']
         const versions = process.env.CONTACT_BETTER_AUTH_VERSION
             ? [process.env.CONTACT_BETTER_AUTH_VERSION]
-            : ['1.7.0', '^1.7.0']
+            : ['1.7.29', '^1.7.29']
         for (const { manager, version } of managers.flatMap((packageManager) =>
             versions.map((authVersion) => ({ manager: packageManager, version: authVersion })),
         )) {

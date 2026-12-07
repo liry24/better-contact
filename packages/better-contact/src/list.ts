@@ -75,8 +75,7 @@ export async function listRecords(
         if (!definition.list?.filters?.includes(term.field)) fail('QUERY', 'Contact filter not enabled')
         const field = scalar(definition, term.field)
         const operator = term.operator ?? 'eq'
-        if (!filterOperators.has(operator))
-            fail('QUERY', 'Unsupported contact filter')
+        if (!filterOperators.has(operator)) fail('QUERY', 'Unsupported contact filter')
         const value =
             operator === 'in'
                 ? (() => {

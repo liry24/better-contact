@@ -171,7 +171,7 @@ it('keeps saved identities and receipts when actual output Dates exceed metadata
                         validator: {
                             output: z
                                 .string()
-                                .transform(() => Array.from({ length: 200 }, () => new Date('2026-01-01'))),
+                                .transform(() => Array.from({ length: 350 }, () => new Date('2026-01-01'))),
                         },
                     },
                 },
