@@ -166,3 +166,52 @@ it('runs an application abuse guard on both HTTP and direct calls before persist
     expect(guard).toHaveBeenCalledTimes(2)
     expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(0)
 })
+
+it('scopes create rate limits per actor after authorization and rejects deeply nested JSON', async () => {
+    const app = await setup({
+        limits: { createsPerMinute: 1 },
+        models: {
+            feedback: {
+                idempotency: false as const,
+                states: { received: { default: true } },
+                fields: {
+                    text: { type: 'string', defaultValue: 'fallback' },
+                    metadata: { type: 'json', required: false },
+                },
+                access: {
+                    create: ({ session }) => !!session,
+                },
+            },
+        },
+    })
+    cleanups.push(app.close)
+    const alice = await app.user()
+    const bob = await app.user()
+    // Denied anonymous attempts must not exhaust authenticated users' rate limit.
+    expect((await app.request('create', { model: 'feedback', data: { text: 'spam' } })).status).toBe(403)
+    expect((await app.request('create', { model: 'feedback', data: { text: 'spam' } })).status).toBe(403)
+    // Alice uses her quota (including null -> defaultValue on omitted required).
+    const first = await app.auth.api.createContact({
+        headers: alice.headers,
+        body: { model: 'feedback', data: { text: null as unknown as string } },
+    })
+    expect(first.record?.text).toBe('fallback')
+    // Alice is now rate-limited, but Bob can still submit.
+    await expect(
+        app.auth.api.createContact({ headers: alice.headers, body: { model: 'feedback', data: { text: 'again' } } }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    // Deeply nested JSON is rejected before persistence (no poison pill).
+    let deep: unknown = 'leaf'
+    for (let i = 0; i < 25; i++) deep = [deep]
+    await expect(
+        app.auth.api.createContact({
+            headers: bob.headers,
+            body: { model: 'feedback', data: { text: 'ok', metadata: deep as never } },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+    const second = await app.auth.api.createContact({
+        headers: bob.headers,
+        body: { model: 'feedback', data: { text: 'from bob' } },
+    })
+    expect(second.record?.text).toBe('from bob')
+})
