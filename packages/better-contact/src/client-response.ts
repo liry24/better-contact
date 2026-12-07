@@ -10,8 +10,12 @@ function validPath(value: unknown): value is string[] {
 }
 
 export function isContactRequest(url: string | URL, baseURL: string | undefined): boolean {
-    if (!baseURL) return false
     const target = new URL(url, 'http://contact.invalid')
+    if (!baseURL) {
+        if (typeof url !== 'string' || /^[a-zA-Z][a-zA-Z\d+.-]*:/u.test(url)) return false
+        const path = target.pathname
+        return contactPath(path) || (path.startsWith('/api/auth/') && contactPath(path.slice('/api/auth'.length)))
+    }
     const base = new URL(baseURL, 'http://contact.invalid')
     const prefix = base.pathname.replace(/\/$/u, '')
     return (
