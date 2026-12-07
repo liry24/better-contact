@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 assert(process.env.CONTACT_TARBALL, 'CONTACT_TARBALL must identify the already-built artifact')
 const tarball = resolve(process.env.CONTACT_TARBALL)
 const directory = await mkdtemp(join(tmpdir(), 'contact-runtime-'))
-const version = process.env.CONTACT_BETTER_AUTH_VERSION ?? '^1.7.0'
+const version = process.env.CONTACT_BETTER_AUTH_VERSION ?? '^1.7.29'
 const env = { ...process.env, npm_config_cache: join(directory, '.npm-cache'), npm_config_engine_strict: 'true' }
 function run(program, args) {
     return execFileSync(program, args, { cwd: directory, env, encoding: 'utf8', timeout: 240_000 })
@@ -75,7 +75,7 @@ try {
         authVersion,
         JSON.parse(await readFile(join(directory, 'node_modules/@better-auth/core/package.json'), 'utf8')).version,
     )
-    if (version === '1.7.0') assert.equal(authVersion, version)
+    if (version === '1.7.29') assert.equal(authVersion, version)
     await writeFile(
         join(directory, 'consumer.mjs'),
         `import assert from 'node:assert/strict'

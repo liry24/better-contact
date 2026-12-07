@@ -38,7 +38,7 @@ jobs:
             matrix:
                 os: [ubuntu-latest, windows-latest]
                 node: ['22.18.0', '24.21.0']
-                version: ['1.7.0', '^1.7.0']
+                version: ['1.7.29', '^1.7.29']
         runs-on: ${{ matrix.os }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -58,7 +58,7 @@ jobs:
                 os: [ubuntu-latest, windows-latest]
                 node: ['22.18.0', '24.21.0']
                 manager: [bun, npm, pnpm]
-                version: ['1.7.0', '^1.7.0']
+                version: ['1.7.29', '^1.7.29']
         runs-on: ${{ matrix.os }}
         env:
             CONTACT_PACKAGE_MANAGER: ${{ matrix.manager }}
@@ -86,7 +86,7 @@ jobs:
             matrix:
                 os: [ubuntu-latest, windows-latest]
                 node: ['22.0.0', '22.x']
-                version: ['1.7.0', '^1.7.0']
+                version: ['1.7.29', '^1.7.29']
         runs-on: ${{ matrix.os }}
         env:
             CONTACT_BETTER_AUTH_VERSION: ${{ matrix.version }}
