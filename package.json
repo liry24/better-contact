@@ -22,10 +22,10 @@
         "bundle:size": "bun run build && bun scripts/measure-bundles.mjs --package-root packages/better-contact"
     },
     "devDependencies": {
-        "@better-auth/core": "1.7.29",
+        "@better-auth/core": "1.7.30",
         "@types/node": "^26.6.11",
-        "auth": "1.7.29",
-        "better-auth": "1.7.29",
+        "auth": "1.7.30",
+        "better-auth": "1.7.30",
         "drizzle-orm": "0.45.4",
         "knip": "^6.53.0",
         "miniflare": "4.20260730.0",
