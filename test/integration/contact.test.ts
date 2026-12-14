@@ -2,7 +2,7 @@ import * as v from 'valibot'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import type { HookContext, ContactModels } from '../../packages/better-contact/src/index'
+import type { ContactHookContext, ContactModels, ContactResolveContext } from '../../packages/better-contact/src/index'
 import { setup } from '../utils'
 
 const cleanups: (() => void)[] = []
@@ -32,7 +32,6 @@ it('persists real native columns and async validators, defaults, mappings and tr
                         validator: { input: v.pipe(v.string(), v.trim(), v.minLength(2)) },
                     },
                     rating: {
-                        idempotency: false as const,
                         type: 'number',
                         validator: { input: { '~standard': { version: 1, vendor: 'test', validate: validation } } },
                     },
@@ -124,7 +123,7 @@ it('persists real native columns and async validators, defaults, mappings and tr
 it('uses authoritative sessions and per-operation policies for HTTP and direct API; no implicit own history', async () => {
     const staff = new Set<string>()
     const targets = new Map([['post-1', 'owner-1']])
-    const isStaff = ({ session }: HookContext | { session: { user: { id: string } } | null }) =>
+    const isStaff = ({ session }: ContactHookContext | { session: { user: { id: string } } | null }) =>
         !!session && staff.has(session.user.id)
     const app = await setup({
         models: {
@@ -156,7 +155,9 @@ it('uses authoritative sessions and per-operation policies for HTTP and direct A
     const reader = await app.user()
     staff.add(reader.id)
     const body = { model: 'report' as const, data: { targetId: 'post-1', reason: 'Abuse' } }
-    await expect(app.auth.api.createContact({ body })).rejects.toMatchObject({ body: { code: 'CONTACT_FORBIDDEN' } })
+    await expect(app.auth.api.createContact({ body })).rejects.toMatchObject({
+        body: { code: 'CONTACT_ACCESS_DENIED' },
+    })
     expect((await app.request('create', body)).status).toBe(403)
     expect(
         (await app.request('create', { ...body, data: { ...body.data, targetId: 'missing' } }, submitter.headers))
@@ -172,7 +173,7 @@ it('uses authoritative sessions and per-operation policies for HTTP and direct A
     })
     await expect(
         app.auth.api.listContacts({ body: { model: 'report' }, headers: submitter.headers }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_FORBIDDEN' } })
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_ACCESS_DENIED' } })
     expect((await app.auth.api.readContact({ body: target, headers: reader.headers })).record?.id).toBe(target.id)
     await expect(
         app.auth.api.transitionContact({
@@ -267,7 +268,7 @@ it('orders custom state hooks, rejects before persistence, skips no-ops and repo
     ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
     await expect(
         app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'blocked' } }),
-    ).rejects.toThrow('rejected')
+    ).rejects.toMatchObject({ statusCode: 500, body: { code: 'CONTACT_HOOK_FAILED' } })
     expect((await app.auth.api.readContact({ body: target })).record?.revision).toBe(0)
     calls.splice(0)
     const moved = await app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'triaged' } })
@@ -477,10 +478,423 @@ it('bulk returns honest ordered partial results and management never bypasses va
         },
     })
     expect(result.results.map((row) => row.status)).toEqual(['success', 'failed', 'success'])
-    expect(result.results[1]).toMatchObject({ code: 'CONTACT_CONFLICT' })
+    expect(result.results[1]).toMatchObject({
+        status: 'failed',
+        id: target.id,
+        error: { code: 'CONTACT_CONFLICT', message: expect.any(String) },
+    })
     expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(0)
     await expect(
         // @ts-expect-error Runtime callers must also reject unknown states.
         app.auth.api.maintainContact({ body: { ...target, operation: 'transition', revision: 0, state: 'nonsense' } }),
     ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
+})
+
+it('validates fields with validate shorthand and resolves input:false fields in declaration order', async () => {
+    const order: string[] = []
+    const observed: { hook: string; changes?: unknown; record?: unknown }[] = []
+    let forceLargeResolve = false
+    const app = await setup({
+        limits: { maxBytes: 256 },
+        models: {
+            ticket: {
+                idempotency: false,
+                states: {
+                    queued: {
+                        default: true,
+                        hooks: {
+                            beforeEnter: ({ changes }) => {
+                                observed.push({ hook: 'beforeEnter', changes: { ...changes } })
+                            },
+                            afterEnter: ({ record }) => {
+                                observed.push({ hook: 'afterEnter', record: { ...record } })
+                            },
+                        },
+                    },
+                },
+                fields: {
+                    subject: {
+                        type: 'string',
+                        validate: v.pipeAsync(
+                            v.string(),
+                            v.trim(),
+                            v.minLength(3),
+                            v.transformAsync(async (value) => value.toUpperCase()),
+                        ),
+                    },
+                    clientIp: {
+                        type: 'string',
+                        input: false,
+                        resolve: (ctx: ContactResolveContext) => {
+                            order.push('clientIp')
+                            observed.push({ hook: 'resolve:clientIp', changes: { ...ctx.changes } })
+                            expect(ctx.model).toBe('ticket')
+                            expect(ctx.operation).toBe('create')
+                            expect(ctx.targetState).toBe('queued')
+                            return forceLargeResolve ? 'x'.repeat(300) : (ctx.headers?.get('x-client-ip') ?? 'local')
+                        },
+                    },
+                    summary: {
+                        type: 'string',
+                        input: false,
+                        resolve: (ctx: ContactResolveContext) => {
+                            order.push('summary')
+                            const actor = ctx.session?.user.id ?? 'anon'
+                            return `${actor}:${String(ctx.changes.subject)}:${String(ctx.changes.clientIp)}`
+                        },
+                    },
+                    resolvedAt: {
+                        type: 'date',
+                        input: false,
+                        resolve: () => '2026-06-01T12:00:00.000Z',
+                    },
+                },
+                access: { create: allow, read: allow },
+                hooks: {
+                    create: {
+                        before: ({ changes }) => {
+                            observed.push({ hook: 'create.before', changes: { ...changes } })
+                        },
+                        after: ({ record }) => {
+                            observed.push({ hook: 'create.after', record: { ...record } })
+                        },
+                    },
+                },
+            },
+        },
+    })
+    cleanups.push(app.close)
+
+    const user = await app.user()
+    await expect(
+        app.auth.api.createContact({ body: { model: 'ticket', data: { subject: '  x ' } }, headers: user.headers }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_VALIDATION' } })
+
+    await expect(
+        app.auth.api.createContact({
+            body: { model: 'ticket', data: { subject: 'help', clientIp: 'spoofed' } } as any,
+            headers: user.headers,
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+
+    const headers = new Headers(user.headers)
+    headers.set('x-client-ip', '203.0.113.9')
+    const created = await app.auth.api.createContact({
+        body: { model: 'ticket', data: { subject: '  need help  ' } },
+        headers,
+    })
+
+    expect(order).toEqual(['clientIp', 'summary'])
+    expect(created.record).toMatchObject({
+        subject: 'NEED HELP',
+        clientIp: '203.0.113.9',
+        summary: `${user.id}:NEED HELP:203.0.113.9`,
+        resolvedAt: new Date('2026-06-01T12:00:00.000Z'),
+    })
+    expect(observed.map((entry) => entry.hook)).toEqual([
+        'resolve:clientIp',
+        'create.before',
+        'beforeEnter',
+        'create.after',
+        'afterEnter',
+    ])
+    expect(observed[0]?.changes).toEqual({ subject: 'NEED HELP' })
+    expect(observed[1]?.changes).toMatchObject({
+        subject: 'NEED HELP',
+        clientIp: '203.0.113.9',
+        summary: `${user.id}:NEED HELP:203.0.113.9`,
+        resolvedAt: new Date('2026-06-01T12:00:00.000Z'),
+    })
+    expect(observed[3]?.record).toMatchObject({
+        clientIp: '203.0.113.9',
+        summary: `${user.id}:NEED HELP:203.0.113.9`,
+    })
+
+    const stored = await app.auth.api.readContact({
+        body: { model: 'ticket', id: created.id },
+        headers: user.headers,
+    })
+    expect(stored.record?.resolvedAt).toEqual(new Date('2026-06-01T12:00:00.000Z'))
+
+    forceLargeResolve = true
+    await expect(
+        app.auth.api.createContact({ body: { model: 'ticket', data: { subject: 'overflow' } }, headers: user.headers }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_SIZE' } })
+})
+
+it('supports maintainContact operation create with managed fields, state overrides, hooks and optional idempotency', async () => {
+    const guard = vi.fn<() => void>(() => {
+        throw new Error('guard should be bypassed')
+    })
+    const hookEvents: { hook: string; session: unknown; record?: unknown }[] = []
+    let resolveOriginCount = 0
+    const app = await setup({
+        limits: { createsPerMinute: 1 },
+        guard,
+        models: {
+            keyed: {
+                states: {
+                    received: {
+                        default: true,
+                        hooks: {
+                            afterEnter: ({ session, record }) => {
+                                hookEvents.push({ hook: 'enter:received', session, record })
+                            },
+                        },
+                    },
+                    triaged: {
+                        hooks: {
+                            beforeEnter: ({ session }) => {
+                                hookEvents.push({ hook: 'beforeEnter:triaged', session })
+                            },
+                            afterEnter: ({ session, record }) => {
+                                hookEvents.push({ hook: 'enter:triaged', session, record })
+                            },
+                        },
+                    },
+                },
+                fields: {
+                    body: { type: 'string', validate: z.string().trim().min(1) },
+                    origin: {
+                        type: 'string',
+                        input: false,
+                        resolve: () => {
+                            resolveOriginCount += 1
+                            return `resolved-${resolveOriginCount}`
+                        },
+                    },
+                    derived: {
+                        type: 'string',
+                        input: false,
+                        resolve: (ctx: ContactResolveContext) =>
+                            `${String(ctx.changes.body)}:${String(ctx.changes.origin)}`,
+                    },
+                },
+                access: { create: () => false },
+                hooks: {
+                    create: {
+                        before: ({ session }) => {
+                            hookEvents.push({ hook: 'create.before', session })
+                        },
+                        after: ({ session, record }) => {
+                            hookEvents.push({ hook: 'create.after', session, record })
+                        },
+                    },
+                },
+            },
+            unkeyed: {
+                idempotency: false,
+                states: { open: { default: true } },
+                fields: { title: { type: 'string' } },
+                access: { create: () => false },
+            },
+        },
+    })
+    cleanups.push(app.close)
+
+    const user = await app.user()
+    // 1. Default state, omitted resolve fields computed, bypassed access/guard/rate-limit.
+    const first = await app.auth.api.maintainContact({
+        body: {
+            operation: 'create',
+            model: 'keyed',
+            data: { body: '  from worker  ' },
+        },
+    })
+    expect(guard).not.toHaveBeenCalled()
+    expect(first).toMatchObject({
+        replayed: false,
+        record: {
+            userId: null,
+            state: 'received',
+            body: 'from worker',
+            origin: 'resolved-1',
+            derived: 'from worker:resolved-1',
+        },
+    })
+    expect(hookEvents.map((event) => [event.hook, event.session])).toEqual([
+        ['create.before', null],
+        ['create.after', null],
+        ['enter:received', null],
+    ])
+
+    // 2. Explicit managed field overrides resolve only for that field; omitted resolve sees override; custom state + userId + idempotencyKey.
+    hookEvents.splice(0)
+    const second = await app.auth.api.maintainContact({
+        body: {
+            operation: 'create',
+            model: 'keyed',
+            userId: user.id,
+            state: 'triaged',
+            idempotencyKey: 'job-idempotency-123',
+            data: { body: 'override test', origin: 'manual-origin' },
+        },
+    })
+    expect(resolveOriginCount).toBe(1)
+    expect(second).toMatchObject({
+        replayed: false,
+        record: {
+            userId: user.id,
+            state: 'triaged',
+            body: 'override test',
+            origin: 'manual-origin',
+            derived: 'override test:manual-origin',
+        },
+    })
+    expect(hookEvents.map((event) => event.hook)).toEqual([
+        'create.before',
+        'beforeEnter:triaged',
+        'create.after',
+        'enter:triaged',
+    ])
+
+    // 3. Managed idempotency replay & conflict on same userId + key.
+    const replay = await app.auth.api.maintainContact({
+        body: {
+            operation: 'create',
+            model: 'keyed',
+            userId: user.id,
+            state: 'triaged',
+            idempotencyKey: 'job-idempotency-123',
+            data: { body: 'override test', origin: 'manual-origin' },
+        },
+    })
+    if (!('id' in second)) throw new Error('Expected created record')
+    expect(replay).toMatchObject({ id: second.id, replayed: true })
+    await expect(
+        app.auth.api.maintainContact({
+            body: {
+                operation: 'create',
+                model: 'keyed',
+                userId: user.id,
+                idempotencyKey: 'job-idempotency-123',
+                data: { body: 'different payload' },
+            },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+
+    // 4. Unknown state and idempotencyKey on unkeyed model reject explicitly.
+    await expect(
+        app.auth.api.maintainContact({
+            body: {
+                operation: 'create',
+                model: 'keyed',
+                state: 'unknown-state',
+                data: { body: 'bad' },
+            } as any,
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
+    await expect(
+        app.auth.api.maintainContact({
+            body: {
+                operation: 'create',
+                model: 'unkeyed',
+                idempotencyKey: 'unkeyed-test-key-001',
+                data: { title: 'hello' },
+            } as any,
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_DISABLED' } })
+})
+
+it('supports createsPerMinute: false while preserving guard and scopes anonymous rate limits by anonymousScope', async () => {
+    const guardCalls: string[] = []
+    const disabledLimiterApp = await setup({
+        limits: { createsPerMinute: false },
+        guard: ({ operation }) => {
+            guardCalls.push(operation)
+        },
+        models: {
+            feedback: {
+                idempotency: false,
+                fields: { text: { type: 'string' } },
+                states: { received: { default: true } },
+                access: { create: allow },
+            },
+        },
+    })
+    cleanups.push(disabledLimiterApp.close)
+
+    for (let i = 0; i < 4; i += 1) {
+        const created = await disabledLimiterApp.auth.api.createContact({
+            body: { model: 'feedback', data: { text: `msg-${i}` } },
+        })
+        expect(created.id).toBeTruthy()
+    }
+    expect(guardCalls).toEqual(['create', 'create', 'create', 'create'])
+
+    let scopeCalls = 0
+    const scopedApp = await setup({
+        limits: { createsPerMinute: 1 },
+        models: {
+            feedback: {
+                idempotency: {
+                    anonymousScope: ({ headers }) => {
+                        scopeCalls += 1
+                        return headers?.get('x-visitor-id') ?? null
+                    },
+                },
+                fields: { text: { type: 'string' } },
+                states: { received: { default: true } },
+                access: { create: allow },
+            },
+        },
+    })
+    cleanups.push(scopedApp.close)
+
+    const visitorA = new Headers({ 'x-visitor-id': 'visitor-a' })
+    const visitorB = new Headers({ 'x-visitor-id': 'visitor-b' })
+
+    await scopedApp.auth.api.createContact({
+        headers: visitorA,
+        body: { model: 'feedback', data: { text: 'a1' }, idempotencyKey: 'visitor-a-key-0001' },
+    })
+    // anonymousScope must be called once per request (reused for both rate limiting and submission token).
+    expect(scopeCalls).toBe(1)
+
+    // Visitor A is rate-limited on a second key, while Visitor B still has its own bucket.
+    await expect(
+        scopedApp.auth.api.createContact({
+            headers: visitorA,
+            body: { model: 'feedback', data: { text: 'a2' }, idempotencyKey: 'visitor-a-key-0002' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    expect(scopeCalls).toBe(2)
+
+    const bCreated = await scopedApp.auth.api.createContact({
+        headers: visitorB,
+        body: { model: 'feedback', data: { text: 'b1' }, idempotencyKey: 'visitor-b-key-0001' },
+    })
+    expect(bCreated.id).toBeTruthy()
+    expect(scopeCalls).toBe(3)
+
+    // Returning null from anonymousScope falls back to the shared anonymous bucket (`feedback:anonymous`).
+    await expect(
+        scopedApp.auth.api.createContact({
+            body: { model: 'feedback', data: { text: 'anon-1' }, idempotencyKey: 'visitor-anon-key-01' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_SCOPE' } })
+    await expect(
+        scopedApp.auth.api.createContact({
+            body: { model: 'feedback', data: { text: 'anon-2' }, idempotencyKey: 'visitor-anon-key-02' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    expect(scopeCalls).toBe(5)
+
+    // Unkeyed model still allows null-less anonymous rate limit bucket on a separate app with anonymousScope returning null.
+    const unkeyedScopeApp = await setup({
+        limits: { createsPerMinute: 1 },
+        models: {
+            feedback: {
+                idempotency: false,
+                fields: { text: { type: 'string' } },
+                states: { received: { default: true } },
+                access: { create: allow },
+            },
+        },
+    })
+    cleanups.push(unkeyedScopeApp.close)
+    await unkeyedScopeApp.auth.api.createContact({ body: { model: 'feedback', data: { text: 'u1' } } })
+    await expect(
+        unkeyedScopeApp.auth.api.createContact({ body: { model: 'feedback', data: { text: 'u2' } } }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
 })

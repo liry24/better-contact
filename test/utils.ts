@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 
+import type { BetterAuthOptions } from 'better-auth'
 import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
 import { testUtils } from 'better-auth/plugins'
@@ -11,7 +12,7 @@ export async function setup<
     const F extends Record<string, ContactFields>,
     const S extends Record<string, Record<string, unknown>>,
     const I extends Record<string, unknown>,
->(options: InferredContactOptions<F, S, I>, filename = ':memory:') {
+>(options: InferredContactOptions<F, S, I>, filename = ':memory:', advanced?: BetterAuthOptions['advanced']) {
     const fixtures = testUtils()
     const database = new DatabaseSync(filename)
     database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
@@ -20,6 +21,7 @@ export async function setup<
         baseURL: 'http://localhost:3000',
         secret: 'test-contact-secret-at-least-thirty-two-characters',
         emailAndPassword: { enabled: true },
+        ...(advanced ? { advanced } : {}),
         plugins: [
             contact(options),
             {

@@ -1,9 +1,11 @@
 /* oxlint-disable no-await-in-loop -- Hook lifecycle order is part of the public contract. */
 import type { Where } from '@better-auth/core/db/adapter'
+import { APIError } from 'better-auth/api'
 
 import { digest } from './canonical'
 import { listRecords, validateList } from './list'
 import {
+    checkSize,
     fail,
     filterOperators,
     object,
@@ -14,63 +16,89 @@ import {
     storageValue,
     tableName,
 } from './schema'
-import { lookupSubmission, submissionToken } from './submission'
+import { lookupSubmission, resolveAnonymousScope, submissionToken, validateIdempotencyKey } from './submission'
 import type { ContactAdapter } from './submission'
 import type {
-    AccessContext,
+    ContactAccessContext,
+    ContactHook,
+    ContactHookContext,
+    ContactHookResult,
+    ContactListQuery,
     ContactModel,
     ContactModels,
+    ContactOperation,
     ContactOptions,
+    ContactScope,
     ContactSession,
-    Hook,
-    HookContext,
-    HookResult,
-    ListQuery,
-    Operation,
-    Scope,
     StoredRecord,
 } from './types'
 
 type Actor = { session: ContactSession; headers: Headers }
 type Target = { model: string; id: string; revision?: number }
-type NamedHook = readonly [string, Hook | undefined]
+type NamedHook = readonly [string, ContactHook | undefined]
 
-function isolated<T extends AccessContext>(event: T): T {
+function isolated<T extends { headers: Headers }>(event: T): T {
     const copy: T = structuredClone({ ...event, headers: null })
     copy.headers = new Headers(event.headers)
     return copy
 }
 
-function context<O extends Operation>(
+function context<O extends ContactOperation>(
     actor: Actor,
     name: string,
     operation: O,
     record: StoredRecord | null,
     changes: Record<string, unknown> = {},
     targetState: string | null = null,
-): AccessContext & { operation: O } {
+): ContactAccessContext & { operation: O } {
     return { ...actor, model: name, operation, record, changes, targetState }
 }
 
 async function authorize(
     definition: ContactModel,
-    event: AccessContext & { operation: Exclude<Operation, 'list'> },
+    event: ContactAccessContext & { operation: Exclude<ContactOperation, 'list'> },
     managed = false,
 ) {
     if (managed) return
     const policy = definition.access?.[event.operation]
-    const allowed: unknown = policy ? await policy(isolated(event)) : false
+    let allowed: unknown = false
+    if (policy) {
+        try {
+            allowed = await policy(isolated(event))
+        } catch (error) {
+            if (error instanceof APIError) throw error
+            allowed = false
+        }
+    }
     if (allowed !== true) {
         if (event.record) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
-        fail('FORBIDDEN', 'Contact operation denied', 'FORBIDDEN')
+        fail('ACCESS_DENIED', 'Contact operation denied', 'FORBIDDEN')
     }
 }
 
-async function before(hooks: NamedHook[], event: HookContext) {
-    for (const [, hook] of hooks) if (hook) await hook(isolated(event))
+async function before(hooks: NamedHook[], event: ContactHookContext) {
+    for (const [, hook] of hooks) {
+        if (!hook) continue
+        try {
+            const outcome: unknown = await hook(isolated(event))
+            if (typeof outcome === 'boolean') throw new Error('Unexpected hook result')
+        } catch (error) {
+            if (error instanceof APIError) throw error
+            throw new APIError('INTERNAL_SERVER_ERROR', {
+                code: 'CONTACT_HOOK_FAILED',
+                message: 'Contact before hook failed',
+            })
+        }
+    }
 }
 
-async function result(name: string, definition: ContactModel, record: StoredRecord, hooks: HookResult, changed = true) {
+async function result(
+    name: string,
+    definition: ContactModel,
+    record: StoredRecord,
+    hooks: ContactHookResult,
+    changed = true,
+) {
     // Response validation also happens after persistence. An incompatible serializer must not invite resubmission.
     try {
         return {
@@ -118,7 +146,7 @@ function scope(definition: ContactModel, value: unknown): Where[] {
         fail('SCOPE', 'List policy must return a bounded declarative AND scope')
     const fields = recordFields(definition.fields)
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every term is checked below before becoming a DB predicate.
-    return (value as Scope).where.map((term) => {
+    return (value as ContactScope).where.map((term) => {
         if (
             !object(term) ||
             Object.keys(term).some((key) => !['field', 'operator', 'value'].includes(key)) ||
@@ -149,12 +177,15 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
     const maxPage = options.limits?.maxPage ?? 100
     const maxBulk = options.limits?.maxBulk ?? 50
     const createsPerMinute = options.limits?.createsPerMinute ?? 60
-    for (const limit of [maxBytes, maxPage, maxBulk, createsPerMinute])
+    for (const limit of [maxBytes, maxPage, maxBulk])
         if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Contact limits must be positive integers')
+    if (createsPerMinute !== false && (!Number.isSafeInteger(createsPerMinute) || createsPerMinute < 1))
+        throw new Error('Contact limits must be positive integers')
     if (maxPage > 1000 || maxBulk > 100) throw new Error('Contact page/bulk limits exceed supported bounds')
     // Bounded by configured models, covering direct API and HTTP alike. Apps can add a distributed guard.
     const windows = new Map<string, { start: number; count: number }>()
     function checkRateLimit(bucket: string, now: number) {
+        if (createsPerMinute === false) return
         if (windows.size > 10_000) {
             for (const [key, entry] of windows) if (now - entry.start >= 60_000) windows.delete(key)
         }
@@ -168,12 +199,15 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         if (!Object.hasOwn(options.models, name)) fail('MODEL', 'Unknown contact model')
         return options.models[name]!
     }
-    async function after(hooks: NamedHook[], event: HookContext): Promise<HookResult> {
+    async function after(hooks: NamedHook[], event: ContactHookContext): Promise<ContactHookResult> {
+        let ran = 0
         const failed: string[] = []
         for (const [name, hook] of hooks) {
             if (!hook) continue
+            ran++
             try {
-                await hook(isolated(event))
+                const outcome: unknown = await hook(isolated(event))
+                if (typeof outcome === 'boolean') throw new Error('Unexpected hook result')
             } catch (error) {
                 failed.push(name)
                 try {
@@ -188,25 +222,47 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                 }
             }
         }
-        return { status: failed.length ? 'failed' : 'ok', failed }
+        return {
+            status: failed.length ? 'failed' : ran ? 'completed' : 'skipped',
+            failed,
+        }
     }
     async function create(
         adapter: ContactAdapter,
         actor: Actor,
-        body: { model: string; data: unknown; idempotencyKey?: string },
+        body: { model: string; data: unknown; idempotencyKey?: string; userId?: string | null; state?: string },
+        managed = false,
     ) {
         const definition = model(body.model)
+        const defaultState = Object.entries(definition.states).find(([, value]) => value.default === true)![0]
+        const state = managed && body.state !== undefined ? body.state : defaultState
+        if (!Object.hasOwn(definition.states, state)) fail('STATE', 'Unknown contact state')
         const keyed = definition.idempotency !== false
         if (!keyed && body.idempotencyKey !== undefined)
             fail('IDEMPOTENCY_DISABLED', 'This model disables submission keys')
-        const token = keyed ? await submissionToken(definition, actor, body.model, body.idempotencyKey) : null
         const now = Date.now()
-        checkRateLimit(`${body.model}:${actor.session ? `user:${actor.session.user.id}` : 'anonymous'}`, now)
+        let token: string | null = null
+        if (managed) {
+            if (keyed && body.idempotencyKey !== undefined) {
+                const key = validateIdempotencyKey(body.idempotencyKey)
+                token = await submissionToken(actor, body.model, key, null, true, body.userId)
+            }
+        } else {
+            const key = keyed ? validateIdempotencyKey(body.idempotencyKey) : null
+            const scopeValue = !actor.session ? await resolveAnonymousScope(definition, actor, body.model) : null
+            const validScope =
+                typeof scopeValue === 'string' && scopeValue.length > 0 && scopeValue.length <= 512 ? scopeValue : null
+            checkRateLimit(
+                `${body.model}:${actor.session ? `user:${actor.session.user.id}` : validScope ? `anonymous:${validScope}` : 'anonymous'}`,
+                now,
+            )
+            token = key ? await submissionToken(actor, body.model, key, validScope) : null
+        }
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
         const defaults = { keys: [] as string[], replay: !!existing }
-        const data = await prepare(definition.fields, body.data, 'create', false, maxBytes, defaults)
-        // Only normalized, explicitly submitted values identify content. Generated defaults and
-        // adapter encodings never enter this versioned fingerprint.
+        const data = await prepare(definition.fields, body.data, 'create', managed, maxBytes, defaults)
+        // Only normalized, explicitly submitted values identify content. Generated defaults,
+        // resolved values and adapter encodings never enter this versioned fingerprint.
         const submitted = Object.fromEntries(
             Object.entries(data).filter(
                 ([key]) =>
@@ -216,19 +272,29 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                     !defaults.keys.includes(key),
             ),
         )
-        const fingerprint = token ? 'v1:' + (await digest(['contact-content-v1', submitted])) : null
-        const state = Object.entries(definition.states).find(([, value]) => value.default === true)![0]
+        const fingerprint = token
+            ? 'v1:' +
+              (await digest(['contact-content-v1', submitted, ...(managed && body.state !== undefined ? [state] : [])]))
+            : null
         const event = context(actor, body.model, 'create', null, existing ? submitted : data, state)
-        await authorize(definition, event)
-        await options.guard?.(isolated(event))
+        await authorize(definition, event, managed)
+        if (!managed) await options.guard?.(isolated(event))
         async function replay(record: StoredRecord, recheckAuth = false) {
             // Recheck policy after races too. A receipt never grants read/list access or returns row contents.
-            if (recheckAuth) await authorize(definition, { ...event, changes: submitted })
-            const replayPolicy = definition.idempotency && definition.idempotency.replay
-            const permitted: unknown = replayPolicy
-                ? await replayPolicy(isolated({ ...event, record, changes: submitted }))
-                : true
-            if (permitted !== true) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
+            if (recheckAuth) await authorize(definition, { ...event, changes: submitted }, managed)
+            if (!managed) {
+                const replayPolicy = definition.idempotency && definition.idempotency.replay
+                let permitted: unknown = true
+                if (replayPolicy) {
+                    try {
+                        permitted = await replayPolicy(isolated({ ...event, record, changes: submitted }))
+                    } catch (error) {
+                        if (error instanceof APIError) throw error
+                        permitted = false
+                    }
+                }
+                if (permitted !== true) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
+            }
             if (record.submissionToken !== token || record.submissionFingerprint !== fingerprint)
                 fail(
                     'IDEMPOTENCY_CONFLICT',
@@ -238,13 +304,32 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             return { model: body.model, id: record.id, accepted: true as const, replayed: true as const }
         }
         if (existing) return replay(existing)
+        for (const [key, field] of Object.entries(definition.fields)) {
+            if (!field.resolve) continue
+            if (managed && object(body.data) && Object.hasOwn(body.data, key) && body.data[key] !== undefined) continue
+            let resolved: unknown = await field.resolve(
+                isolated({
+                    model: body.model,
+                    operation: 'create',
+                    session: actor.session,
+                    headers: actor.headers,
+                    changes: data,
+                    targetState: state,
+                }),
+            )
+            if (field.type === 'date' && typeof resolved === 'string') resolved = new Date(resolved)
+            if (!storageValue(field, resolved))
+                fail('FIELDS', 'Contact value is incompatible with its native storage type')
+            if (resolved !== undefined) data[key] = resolved
+        }
+        checkSize(data, maxBytes)
         const entering = definition.states[state]!.hooks
         await before(
             [
                 ['create.before', definition.hooks?.create?.before],
                 ['beforeEnter', entering?.beforeEnter],
             ],
-            { ...event, previous: null },
+            { ...event, changes: data, previous: null },
         )
         let record: StoredRecord
         try {
@@ -253,7 +338,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                 data: {
                     ...data,
                     state,
-                    userId: actor.session?.user.id ?? null,
+                    userId: managed ? (body.userId ?? null) : (actor.session?.user.id ?? null),
                     revision: 0,
                     createdAt: new Date(now),
                     updatedAt: new Date(now),
@@ -279,7 +364,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                 ['create.after', definition.hooks?.create?.after],
                 ['afterEnter', entering?.afterEnter],
             ],
-            { ...event, record, previous: null },
+            { ...event, changes: data, record, previous: null },
         )
         return {
             ...(await result(body.model, definition, record, hooks)),
@@ -297,15 +382,28 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         const hooks = await after([['read.after', definition.hooks?.read?.after]], event)
         return { model: body.model, record: output, hooks }
     }
-    async function list(adapter: ContactAdapter, actor: Actor, body: { model: string } & ListQuery) {
+    async function list(
+        adapter: ContactAdapter,
+        actor: Actor,
+        body: { model: string } & ContactListQuery,
+        serial = false,
+    ) {
         const definition = model(body.model)
         const policy = definition.access?.list
         const event = { ...context(actor, body.model, 'list', null), previous: null }
-        const allowed = policy ? await policy(isolated(event)) : false
-        if (allowed === false || allowed === undefined) fail('FORBIDDEN', 'Contact operation denied', 'FORBIDDEN')
+        let allowed: unknown = false
+        if (policy) {
+            try {
+                allowed = await policy(isolated(event))
+            } catch (error) {
+                if (error instanceof APIError) throw error
+                allowed = false
+            }
+        }
+        if (allowed === false || allowed === undefined) fail('ACCESS_DENIED', 'Contact operation denied', 'FORBIDDEN')
         const where = scope(definition, allowed)
         await before([['list.before', definition.hooks?.list?.before]], event)
-        const page = await listRecords(adapter, definition, body.model, body, where, maxPage)
+        const page = await listRecords(adapter, definition, body.model, body, where, maxPage, serial)
         const hooks = await after([['list.after', definition.hooks?.list?.after]], event)
         return { ...page, hooks }
     }
@@ -328,9 +426,9 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         await authorize(definition, event, managed)
         const where = revision(body, record)
         if (operation === 'transition' && record.state === body.state)
-            return result(body.model, definition, record, { status: 'ok', failed: [] }, false)
+            return result(body.model, definition, record, { status: 'skipped', failed: [] }, false)
         if (operation === 'update' && !Object.keys(changes).length)
-            return result(body.model, definition, record, { status: 'ok', failed: [] }, false)
+            return result(body.model, definition, record, { status: 'skipped', failed: [] }, false)
         const previous = record
         if (operation === 'delete') {
             await before([['delete.before', definition.hooks?.delete?.before]], { ...event, previous })

@@ -1,3 +1,4 @@
+import type { BetterAuthPluginRegistry } from '@better-auth/core'
 import type { DBFieldAttribute } from '@better-auth/core/db'
 import { betterAuth } from 'better-auth'
 import { createAuthClient } from 'better-auth/client'
@@ -5,21 +6,28 @@ import * as v from 'valibot'
 import * as z from 'zod'
 
 import { contactClient } from '../packages/better-contact/src/client'
+import type { ContactCreateBody, ContactHookStatus, ContactListResult } from '../packages/better-contact/src/client'
 import { contact } from '../packages/better-contact/src/index'
 
 const auth = betterAuth({
     plugins: [
         contact({
+            limits: { createsPerMinute: false },
             models: {
                 feedback: {
                     idempotency: false,
                     states: { received: { default: true }, reviewed: {} },
                     fields: {
                         score: { type: 'number', validator: { input: z.string().transform(Number) } },
-                        label: { type: 'string', validator: { input: v.pipe(v.string(), v.trim()) } },
-                        defaulted: { type: 'string', validator: { input: z.string().default('default') } },
+                        label: { type: 'string', validate: v.pipe(v.string(), v.trim()) },
+                        defaulted: { type: 'string', validate: z.string().default('default') },
                         secret: { type: 'string', input: false, returned: false, defaultValue: 'secret' },
                         priority: { type: 'number', input: false, defaultValue: 0 },
+                        resolved: {
+                            type: 'string',
+                            input: false,
+                            resolve: ({ headers }) => headers.get('x-region') ?? 'global',
+                        },
                         result: {
                             type: 'string',
                             required: false,
@@ -41,10 +49,38 @@ const auth = betterAuth({
     ],
 })
 const client = createAuthClient({ plugins: [contactClient<typeof auth>()] })
+const defaultClient = createAuthClient({ plugins: [contactClient()] })
+const readonlyServer = {
+    options: {
+        plugins: [
+            contact({
+                models: {
+                    ping: {
+                        idempotency: false,
+                        states: { open: { default: true } },
+                        fields: { note: { type: 'string' } },
+                    },
+                },
+            }),
+        ] as const,
+    },
+}
+const readonlyClient = createAuthClient({ plugins: [contactClient<typeof readonlyServer>()] })
+type RegistryCreator = BetterAuthPluginRegistry<unknown, unknown>['contact']['creator']
+const registered: RegistryCreator = contact
+void registered
 const native: DBFieldAttribute = { type: 'string' }
 void native
+void defaultClient
 
 async function assertions() {
+    await readonlyClient.contact.ping.create({ data: { note: 'ok' } })
+    await defaultClient.contact.create({ model: 'any', data: {}, idempotencyKey: crypto.randomUUID() })
+    const list = await client.contact.feedback.list({})
+    const hasMore: boolean | undefined = list.data?.hasMore
+    const listTyped: ContactListResult<never> | undefined = undefined
+    void hasMore
+    void listTyped
     const read = await auth.api.readContact({ body: { model: 'inquiry', id: 'x' } })
     if (read.model === 'inquiry') {
         const question: string = read.record.question
@@ -53,16 +89,26 @@ async function assertions() {
     const bulk = await client.contact.bulk({ items: [{ operation: 'delete', model: 'inquiry', id: 'x', revision: 0 }] })
     const item = bulk.data?.results[0]
     if (item?.status === 'success' && 'deleted' in item.result) {
-        const status: 'ok' | 'failed' | 'unknown' = item.result.hooks.status
+        const status: ContactHookStatus = item.result.hooks.status
         void status
+    }
+    if (item?.status === 'failed') {
+        const failedId: string = item.id
+        const failedCode: string = item.error.code
+        const failedMessage: string = item.error.message
+        void failedId
+        void failedCode
+        void failedMessage
     }
     const result = await auth.api.createContact({ body: { model: 'feedback', data: { score: '3', label: 'hi' } } })
     if (result.model === 'feedback' && !result.replayed && result.record) {
         const n: number = result.record.score
         const state: 'received' | 'reviewed' = result.record.state
+        const resolved: string = result.record.resolved
         const output: number | null | undefined = result.record.result
         void n
         void state
+        void resolved
         void output
         // @ts-expect-error Output is native number, not validator input string.
         const wrong: string = result.record.score
@@ -70,7 +116,14 @@ async function assertions() {
         void result.record.secret
         void wrong
     }
-    await client.contact.create({ model: 'inquiry', data: { question: 'hello' }, idempotencyKey: crypto.randomUUID() })
+    const bodyRef: ContactCreateBody<{
+        inquiry: { fields: { question: { type: 'string' } }; states: { new: { default: true } } }
+    }> = {
+        model: 'inquiry',
+        data: { question: 'hello' },
+        idempotencyKey: crypto.randomUUID(),
+    }
+    await client.contact.create(bodyRef)
     // @ts-expect-error A keyed model requires its key.
     await client.contact.create({ model: 'inquiry', data: { question: 'hello' } })
     await client.contact.create({
@@ -94,6 +147,28 @@ async function assertions() {
     // @ts-expect-error Disabled models reject unused keys.
     await client.contact.create({ model: 'feedback', data: { score: '3', label: 'hi' }, idempotencyKey: 'unused' })
     await client.contact.transition({ model: 'inquiry', id: 'x', revision: 0, state: 'answered' })
+    await auth.api.maintainContact({
+        body: {
+            operation: 'create',
+            model: 'feedback',
+            data: { score: '3', label: 'hi' },
+            state: 'reviewed',
+            userId: null,
+        },
+    })
+    await auth.api.maintainContact({
+        body: {
+            operation: 'create',
+            model: 'inquiry',
+            data: { question: 'hello' },
+            idempotencyKey: 'key-1234567890123456',
+            userId: 'user-1',
+        },
+    })
+    await auth.api.maintainContact({
+        // @ts-expect-error Disabled idempotency models reject keys in maintenance create too.
+        body: { operation: 'create', model: 'feedback', data: { score: '3', label: 'hi' }, idempotencyKey: 'unused' },
+    })
     // @ts-expect-error Zod input must be string.
     await auth.api.createContact({ body: { model: 'feedback', data: { score: 3, label: 'hi' } } })
     // @ts-expect-error Valibot input must be string.
@@ -102,6 +177,8 @@ async function assertions() {
     await client.contact.create({ model: 'inquiry', data: { score: '3', label: 'hi' } })
     // @ts-expect-error Managed fields cannot be supplied.
     await client.contact.create({ model: 'feedback', data: { score: '3', label: 'hi', priority: 1 } })
+    // @ts-expect-error Resolve fields are also managed and cannot be supplied on public create.
+    await client.contact.create({ model: 'feedback', data: { score: '3', label: 'hi', resolved: 'spoof' } })
     // @ts-expect-error Unknown model.
     await client.contact.create({ model: 'other', data: {} })
     // @ts-expect-error State belongs to another model.

@@ -107,6 +107,12 @@ jobs:
               with: { node-version: '${{ matrix.node }}' }
             - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
               with: { name: 'contact-${{ github.sha }}', path: artifact }
+            - name: Resolve exact packed artifact
+              shell: bash
+              run: |
+                  files=("$GITHUB_WORKSPACE"/artifact/*.tgz)
+                  [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+                  echo "CONTACT_TARBALL=${files[0]}" >> "$GITHUB_ENV"
             - run: node test/runtime/packed.mjs
     codeql:
         runs-on: ubuntu-latest

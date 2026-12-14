@@ -134,7 +134,9 @@ it('shares authorization, validation, scoping and hooks across native model and 
         const bulk = await reviewer.contact.feedback.bulk({
             items: [{ operation: 'transition', id, revision: 0, state: 'reviewed' }],
         })
-        expect(bulk.data?.results).toEqual([{ status: 'failed', code: 'CONTACT_NOT_FOUND' }])
+        expect(bulk.data?.results).toEqual([
+            { status: 'failed', id, error: { code: 'CONTACT_NOT_FOUND', message: 'Contact record unavailable' } },
+        ])
         expect(
             (
                 await reviewer.contact.bulk({
@@ -171,7 +173,14 @@ it('keeps saved identities and receipts when actual output Dates exceed metadata
                         validator: {
                             output: z
                                 .string()
-                                .transform(() => Array.from({ length: 350 }, () => new Date('2026-01-01'))),
+                                .transform(() =>
+                                    Object.fromEntries(
+                                        Array.from({ length: 350 }, (_, index) => [
+                                            `d${index}`,
+                                            new Date('2026-01-01'),
+                                        ]),
+                                    ),
+                                ),
                         },
                     },
                 },
@@ -220,6 +229,87 @@ it('keeps saved identities and receipts when actual output Dates exceed metadata
             message: 'updated',
             revision: 1,
         })
+    } finally {
+        app.close()
+    }
+})
+
+it('works cleanly with omitted or relative baseURL and revives wildcard date paths', async () => {
+    const app = await setup({
+        models: {
+            feedback: {
+                idempotency: false,
+                fields: {
+                    message: { type: 'string' },
+                    followUpAt: { type: 'date' },
+                },
+                states: { received: { default: true } },
+                access: {
+                    create: () => true,
+                    read: () => true,
+                    list: () => ({ where: [] }),
+                },
+            },
+            inquiry: {
+                idempotency: { anonymousScope: () => 'anon-relative' },
+                fields: {
+                    message: { type: 'string' },
+                    followUpAt: { type: 'date' },
+                },
+                states: { received: { default: true } },
+                access: {
+                    create: () => true,
+                    list: () => ({ where: [] }),
+                },
+            },
+        },
+    })
+    try {
+        const resolveFetch = (input: RequestInfo | URL, init?: RequestInit) => {
+            if (input instanceof Request) return app.auth.handler(input)
+            const raw = String(input)
+            const resolved = /^https?:\/\//u.test(raw) ? raw : new URL(raw, 'http://localhost:3000').toString()
+            return app.auth.handler(new Request(resolved, init))
+        }
+
+        const relativeClient = createAuthClient({
+            basePath: '/api/auth',
+            plugins: [contactClient<typeof app.auth>()],
+            fetchOptions: { customFetchImpl: resolveFetch },
+        })
+        const noBaseClient = createAuthClient({
+            plugins: [contactClient()],
+            fetchOptions: { customFetchImpl: resolveFetch },
+        })
+
+        const due = new Date('2026-07-15T09:30:00.000Z')
+        const created = await relativeClient.contact.feedback.create({
+            data: { message: 'relative-1', followUpAt: due },
+        })
+        expect(created.error).toBeNull()
+        expect(created.data?.record?.followUpAt).toEqual(due)
+        expect(created.data?.record?.followUpAt).toBeInstanceOf(Date)
+        await relativeClient.contact.feedback.create({
+            data: { message: 'relative-2', followUpAt: due },
+        })
+
+        const second = await noBaseClient.contact.create({
+            model: 'inquiry',
+            data: { message: 'nobase', followUpAt: due },
+            idempotencyKey: crypto.randomUUID(),
+        })
+        expect(second.error).toBeNull()
+        if (!second.data || second.data.replayed) throw new Error('Expected created record')
+        const secondRecord = second.data.record as { followUpAt?: unknown } | null
+        expect(secondRecord?.followUpAt).toEqual(due)
+        expect(secondRecord?.followUpAt).toBeInstanceOf(Date)
+
+        const listed = await noBaseClient.contact.list({ model: 'feedback', limit: 1 })
+        expect(listed.error).toBeNull()
+        expect(listed.data?.hasMore).toBe(true)
+        const firstRow = listed.data?.records[0] as { createdAt?: unknown; followUpAt?: unknown } | undefined
+        expect(firstRow?.createdAt).toBeInstanceOf(Date)
+        expect(firstRow?.followUpAt).toBeInstanceOf(Date)
     } finally {
         app.close()
     }

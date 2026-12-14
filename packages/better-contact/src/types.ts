@@ -1,11 +1,16 @@
-import type { DBFieldAttribute, InferDBValueType } from '@better-auth/core/db'
+import type { DBFieldAttribute, DBPrimitive, InferDBValueType } from '@better-auth/core/db'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import type { Session, User } from 'better-auth'
 
-export type ContactFields = Record<string, DBFieldAttribute>
-export type JsonValue = null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue }
+export type ContactJsonValue =
+    | null
+    | string
+    | number
+    | boolean
+    | ContactJsonValue[]
+    | { [key: string]: ContactJsonValue }
 type NativeValue<T extends DBFieldAttribute['type']> = T extends 'json'
-    ? JsonValue[] | { [key: string]: JsonValue }
+    ? ContactJsonValue[] | { [key: string]: ContactJsonValue }
     : InferDBValueType<T>
 // Native adapters can decode the transform's result after invoking it. JSON decoding is
 // explicit in this plugin; date/boolean normalization still depends on adapter capabilities.
@@ -15,7 +20,7 @@ type DecodedOutput<F extends DBFieldAttribute, R> = F extends { references: { fi
         : string
     : F['type'] extends 'json' | 'string[]' | 'number[]'
       ? R extends string
-          ? JsonValue
+          ? ContactJsonValue
           : R
       : F['type'] extends 'date'
         ? R extends string
@@ -31,7 +36,7 @@ type AdapterOutput<F extends DBFieldAttribute> = DecodedOutput<
     F extends { transform: { output: (...args: never[]) => infer R } } ? Awaited<R> : NativeValue<F['type']>
 >
 export type ContactSession = { user: User; session: Session } | null
-export type Operation = 'create' | 'list' | 'read' | 'update' | 'transition' | 'delete'
+export type ContactOperation = 'create' | 'list' | 'read' | 'update' | 'transition' | 'delete'
 export type StoredRecord = {
     id: string
     userId: string | null
@@ -40,25 +45,38 @@ export type StoredRecord = {
     createdAt: Date
     updatedAt: Date
 } & Record<string, unknown>
-export type ScopeTerm = {
+export type ContactScopeTerm = {
     field: string
     operator?: 'eq' | 'ne' | 'in' | 'lt' | 'lte' | 'gt' | 'gte'
     value: string | number | boolean | Date | null | string[] | number[]
 }
-export type Scope = { where: readonly ScopeTerm[] }
-export type AccessContext = {
+export type ContactScope = { where: readonly ContactScopeTerm[] }
+export type ContactAccessContext = {
     model: string
-    operation: Operation
+    operation: ContactOperation
     session: ContactSession
     record: Readonly<StoredRecord> | null
     changes: Readonly<Record<string, unknown>>
     targetState: string | null
     headers: Headers
 }
-export type Policy = (context: AccessContext) => boolean | Promise<boolean>
-export type ListPolicy = (context: AccessContext) => false | Scope | Promise<false | Scope>
-export type HookContext = AccessContext & { previous: Readonly<StoredRecord> | null }
-export type Hook = (context: HookContext) => void | Promise<void>
+export type ContactPolicy = (context: ContactAccessContext) => boolean | Promise<boolean>
+export type ContactListPolicy = (context: ContactAccessContext) => false | ContactScope | Promise<false | ContactScope>
+export type ContactHookContext = ContactAccessContext & { previous: Readonly<StoredRecord> | null }
+export type ContactHook = (context: ContactHookContext) => void | Promise<void>
+export type ContactResolveContext<K extends string = string, D extends ContactDefinition | undefined = undefined> = {
+    model: K
+    operation: 'create'
+    session: ContactSession
+    headers: Headers
+    changes: D extends ContactDefinition ? ContactChanges<D['fields']> : Readonly<Record<string, unknown>>
+    targetState: D extends ContactDefinition ? keyof D['states'] & string : string
+}
+export type ContactField = DBFieldAttribute & {
+    validate?: StandardSchemaV1
+    resolve?: (context: ContactResolveContext) => DBPrimitive | Promise<DBPrimitive>
+}
+export type ContactFields = Record<string, ContactField>
 export type ContactModel = {
     fields: ContactFields
     schema?: {
@@ -79,27 +97,35 @@ export type ContactModel = {
         | false
         | {
               /** Optional additional restriction on receipt-only replay; receives the current record. */
-              replay?: Policy
+              replay?: ContactPolicy
               /** Resolve a verified anonymous identity, never a raw client-selected scope. */
               anonymousScope?: (
-                  context: Pick<AccessContext, 'model' | 'headers'>,
+                  context: Pick<ContactAccessContext, 'model' | 'headers'>,
               ) => string | null | Promise<string | null>
           }
     states: Record<
         string,
-        { default?: boolean; hooks?: { beforeEnter?: Hook; afterEnter?: Hook; beforeLeave?: Hook; afterLeave?: Hook } }
+        {
+            default?: boolean
+            hooks?: {
+                beforeEnter?: ContactHook
+                afterEnter?: ContactHook
+                beforeLeave?: ContactHook
+                afterLeave?: ContactHook
+            }
+        }
     >
-    access?: { [O in Operation]?: O extends 'list' ? ListPolicy : Policy }
-    hooks?: { [O in Operation]?: { before?: Hook; after?: Hook } }
+    access?: { [O in ContactOperation]?: O extends 'list' ? ContactListPolicy : ContactPolicy }
+    hooks?: { [O in ContactOperation]?: { before?: ContactHook; after?: ContactHook } }
 }
 export type ContactModels = Record<string, ContactModel>
 export type ContactDefinition = { fields: ContactFields; states: Record<string, unknown>; idempotency?: unknown }
 export type ContactDefinitions = Record<string, ContactDefinition>
 export type ContactOptions<M extends ContactModels> = {
     models: M
-    limits?: { maxBytes?: number; maxBulk?: number; maxPage?: number; createsPerMinute?: number }
+    limits?: { maxBytes?: number; maxBulk?: number; maxPage?: number; createsPerMinute?: number | false }
     /** Runs for HTTP and direct API creation. Use a shared atomic rate limiter in production. */
-    guard?: (context: AccessContext) => void | Promise<void>
+    guard?: (context: ContactAccessContext) => void | Promise<void>
     onHookError?: (event: { model: string; id: string | null; hook: string; error: unknown }) => void | Promise<void>
 }
 
@@ -112,37 +138,47 @@ export type ContactStoredRecord<D extends ContactDefinition> = Pick<
         | AdapterOutput<D['fields'][K]>
         | (D['fields'][K] extends { required: false } ? null | undefined : never)
 }
+type ValidatedOutput<F extends ContactField, S extends StandardSchemaV1> = F['type'] extends 'date'
+    ? | Exclude<StandardSchemaV1.InferOutput<S>, string>
+      | (Extract<StandardSchemaV1.InferOutput<S>, string> extends never ? never : Date)
+    : StandardSchemaV1.InferOutput<S>
+type PreparedValue<F extends ContactField> = F extends { validate: infer S extends StandardSchemaV1 }
+    ? ValidatedOutput<F, S>
+    : F extends { validator: { input: infer S extends StandardSchemaV1 } }
+      ? ValidatedOutput<F, S>
+      : NativeValue<F['type']>
 /** Validated native values before adapter input transforms. Partial on updates and receipt replays. */
 export type ContactChanges<F extends ContactFields> = Readonly<
     Partial<{
-        [K in keyof F]: NativeValue<F[K]['type']> | (F[K] extends { required: false } ? null : never)
+        [K in keyof F]: PreparedValue<F[K]> | (F[K] extends { required: false } ? null : never)
     }>
 >
-export type ModelContext<K extends string, D extends ContactDefinition, O extends Operation = Operation> = Omit<
-    AccessContext,
-    'model' | 'operation' | 'record' | 'changes' | 'targetState'
-> & {
+export type ContactModelContext<
+    K extends string,
+    D extends ContactDefinition,
+    O extends ContactOperation = ContactOperation,
+> = Omit<ContactAccessContext, 'model' | 'operation' | 'record' | 'changes' | 'targetState'> & {
     model: K
     operation: O
     record: Readonly<ContactStoredRecord<D>> | null
     changes: ContactChanges<D['fields']>
     targetState: (keyof D['states'] & string) | null
 }
-export type ModelHookContext<
+export type ContactModelHookContext<
     K extends string,
     D extends ContactDefinition,
-    O extends Operation = Operation,
-> = ModelContext<K, D, O> & { previous: Readonly<ContactStoredRecord<D>> | null }
-type ModelHook<K extends string, D extends ContactDefinition, O extends Operation = Operation> = (
-    context: ModelHookContext<K, D, O>,
+    O extends ContactOperation = ContactOperation,
+> = ContactModelContext<K, D, O> & { previous: Readonly<ContactStoredRecord<D>> | null }
+type ModelHook<K extends string, D extends ContactDefinition, O extends ContactOperation = ContactOperation> = (
+    context: ContactModelHookContext<K, D, O>,
 ) => void | Promise<void>
 type ModelAccess<K extends string, D extends ContactDefinition> = {
-    [O in Operation]?: (
-        context: ModelContext<K, D, O>,
-    ) => O extends 'list' ? false | Scope | Promise<false | Scope> : boolean | Promise<boolean>
+    [O in ContactOperation]?: (
+        context: ContactModelContext<K, D, O>,
+    ) => O extends 'list' ? false | ContactScope | Promise<false | ContactScope> : boolean | Promise<boolean>
 }
 type ModelHooks<K extends string, D extends ContactDefinition> = {
-    [O in Operation]?: { before?: ModelHook<K, D, O>; after?: ModelHook<K, D, O> }
+    [O in ContactOperation]?: { before?: ModelHook<K, D, O>; after?: ModelHook<K, D, O> }
 }
 type Definition<F extends ContactFields, S> = { fields: F; states: { [T in keyof S & string]: { default?: boolean } } }
 export type InferredModels<
@@ -158,26 +194,54 @@ export type InferredContactOptions<
     S extends Record<string, Record<string, unknown>>,
     I extends Record<string, unknown>,
 > = {
-    models: { [K in keyof F]: { fields: F[K] } } & { [K in keyof I]: { idempotency?: I[K] } } & {
-        [K in keyof S]: Pick<ContactModel, 'schema' | 'list'> & {
+    models: {
+        [K in keyof F]: {
+            fields: F[K]
+        }
+    } & {
+        [K in keyof I]: {
+            idempotency?: I[K]
+        }
+    } & {
+        [K in keyof S]: Pick<ContactModel, 'fields' | 'schema' | 'list'> & {
             states: {
                 [T in keyof S[K]]: {
                     default?: boolean
                     hooks?: {
-                        beforeEnter?: ModelHook<K & string, Definition<F[K & string], S[K]>, 'create' | 'transition'>
-                        afterEnter?: ModelHook<K & string, Definition<F[K & string], S[K]>, 'create' | 'transition'>
-                        beforeLeave?: ModelHook<K & string, Definition<F[K & string], S[K]>, 'transition'>
-                        afterLeave?: ModelHook<K & string, Definition<F[K & string], S[K]>, 'transition'>
+                        beforeEnter?: ModelHook<
+                            K & string,
+                            Definition<NoInfer<F>[K & string], NoInfer<S>[K]>,
+                            'create' | 'transition'
+                        >
+                        afterEnter?: ModelHook<
+                            K & string,
+                            Definition<NoInfer<F>[K & string], NoInfer<S>[K]>,
+                            'create' | 'transition'
+                        >
+                        beforeLeave?: ModelHook<
+                            K & string,
+                            Definition<NoInfer<F>[K & string], NoInfer<S>[K]>,
+                            'transition'
+                        >
+                        afterLeave?: ModelHook<
+                            K & string,
+                            Definition<NoInfer<F>[K & string], NoInfer<S>[K]>,
+                            'transition'
+                        >
                     }
                 }
             }
-            access?: ModelAccess<K & string, Definition<F[K & string], S[K]>>
-            hooks?: ModelHooks<K & string, Definition<F[K & string], S[K]>>
+            access?: ModelAccess<K & string, Definition<NoInfer<F>[K & string], NoInfer<S>[K]>>
+            hooks?: ModelHooks<K & string, Definition<NoInfer<F>[K & string], NoInfer<S>[K]>>
             idempotency?:
                 | false
                 | {
                       replay?: (
-                          context: ModelContext<K & string, Definition<F[K & string], S[K]>, 'create'>,
+                          context: ContactModelContext<
+                              K & string,
+                              Definition<NoInfer<F>[K & string], NoInfer<S>[K]>,
+                              'create'
+                          >,
                       ) => boolean | Promise<boolean>
                       anonymousScope?: (context: {
                           model: K & string
@@ -189,23 +253,40 @@ export type InferredContactOptions<
 } & Omit<ContactOptions<ContactModels>, 'models' | 'guard' | 'onHookError'> & {
         guard?: (
             context: {
-                [K in keyof F & string]: ModelContext<K, Definition<F[K], S[K]>, 'create'>
-            }[keyof F & string],
+                [K in keyof NoInfer<F> & string]: ContactModelContext<
+                    K,
+                    Definition<NoInfer<F>[K], NoInfer<S>[K]>,
+                    'create'
+                >
+            }[keyof NoInfer<F> & string],
         ) => void | Promise<void>
         onHookError?: (event: {
-            model: keyof F & string
+            model: keyof NoInfer<F> & string
             id: string | null
-            hook: `${Operation}.after` | 'afterEnter' | 'afterLeave'
+            hook: `${ContactOperation}.after` | 'afterEnter' | 'afterLeave'
             error: unknown
         }) => void | Promise<void>
     }
-type InputValue<F extends DBFieldAttribute> = F extends { validator: { input: infer S extends StandardSchemaV1 } }
+type InputValue<F extends ContactField> = F extends { validate: infer S extends StandardSchemaV1 }
     ? StandardSchemaV1.InferInput<S>
-    : NativeValue<F['type']>
-type OutputValue<F extends DBFieldAttribute> = F extends { validator: { output: infer S extends StandardSchemaV1 } }
+    : F extends { validator: { input: infer S extends StandardSchemaV1 } }
+      ? StandardSchemaV1.InferInput<S>
+      : NativeValue<F['type']>
+type OutputValue<F extends ContactField> = F extends { validator: { output: infer S extends StandardSchemaV1 } }
     ? StandardSchemaV1.InferOutput<S>
-    : AdapterOutput<F>
-type OptionalInput<F extends DBFieldAttribute> = F extends { required: false } | { defaultValue: unknown }
+    : F extends { validate: infer S extends StandardSchemaV1 }
+      ? F extends { transform: { input: unknown } } | { transform: { output: unknown } }
+          ? AdapterOutput<F>
+          : ValidatedOutput<F, S>
+      : F extends { validator: { input: infer S extends StandardSchemaV1 } }
+        ? F extends { transform: { input: unknown } } | { transform: { output: unknown } }
+            ? AdapterOutput<F>
+            : ValidatedOutput<F, S>
+        : AdapterOutput<F>
+type OptionalInput<F extends ContactField> = F extends
+    | { required: false }
+    | { defaultValue: unknown }
+    | { resolve: unknown }
     ? true
     : undefined extends InputValue<F>
       ? true
@@ -231,72 +312,93 @@ export type ContactRecord<D extends ContactDefinition> = {
         | OutputValue<D['fields'][K]>
         | (D['fields'][K] extends { required: false } ? null | undefined : never)
 }
-export type HookResult = { status: 'ok' | 'failed'; failed: string[] }
-export type DeleteResult = { deleted: true; hooks: HookResult }
-export type CreateBody<M extends ContactDefinitions> = {
+export type ContactHookStatus = 'completed' | 'failed' | 'skipped'
+export type ContactHookResult = { status: ContactHookStatus; failed: string[] }
+export type ContactDeleteResult = { deleted: true; hooks: ContactHookResult }
+export type ContactCreateBody<M extends ContactDefinitions> = {
     [K in keyof M & string]: { model: K; data: ContactInput<M[K]['fields']> } & (M[K] extends {
         idempotency: false
     }
         ? { idempotencyKey?: never }
         : { idempotencyKey: string })
 }[keyof M & string]
-export type CreateResult<M extends ContactDefinitions> = {
+export type ContactCreateResult<M extends ContactDefinitions = ContactDefinitions> = {
     [K in keyof M & string]:
-        | (MutationResult<Pick<M, K>> & { accepted: true; replayed: false })
+        | (ContactMutationResult<Pick<M, K>> & { accepted: true; replayed: false })
         | (M[K] extends { idempotency: false } ? never : { model: K; id: string; accepted: true; replayed: true })
 }[keyof M & string]
-export type TargetBody<M extends ContactDefinitions> = { model: keyof M & string; id: string }
-export type UpdateBody<M extends ContactDefinitions> = {
+export type ContactTargetBody<M extends ContactDefinitions> = { model: keyof M & string; id: string }
+export type ContactUpdateBody<M extends ContactDefinitions> = {
     [K in keyof M & string]: { model: K; id: string; revision: number; data: Partial<ContactInput<M[K]['fields']>> }
 }[keyof M & string]
-export type TransitionBody<M extends ContactDefinitions> = {
+export type ContactTransitionBody<M extends ContactDefinitions> = {
     [K in keyof M & string]: { model: K; id: string; revision: number; state: keyof M[K]['states'] & string }
 }[keyof M & string]
-export type MutationResult<M extends ContactDefinitions> = {
+export type ContactMutationResult<M extends ContactDefinitions = ContactDefinitions> = {
     [K in keyof M & string]: {
         model: K
         id: string
         revision: number
         record: ContactRecord<M[K]> | null
         output: 'ok' | 'failed'
-        hooks: HookResult
+        hooks: ContactHookResult
         changed: boolean
     }
 }[keyof M & string]
-export type ListQuery = {
+export type ContactListQuery = {
     cursor?: string
     limit?: number
-    filters?: ScopeTerm[]
+    filters?: ContactScopeTerm[]
     orderBy?: { field: string; direction: 'asc' | 'desc' }
     search?: { field: string; term: string }
     count?: boolean
 }
-export type ListBody<M extends ContactDefinitions> = ListQuery & { model: keyof M & string }
-export type ReadResult<M extends ContactDefinitions> = {
-    [K in keyof M & string]: { model: K; record: ContactRecord<M[K]>; hooks: HookResult }
+export type ContactListBody<M extends ContactDefinitions> = ContactListQuery & { model: keyof M & string }
+export type ContactReadResult<M extends ContactDefinitions = ContactDefinitions> = {
+    [K in keyof M & string]: { model: K; record: ContactRecord<M[K]>; hooks: ContactHookResult }
 }[keyof M & string]
-export type ListResult<M extends ContactDefinitions> = {
+export type ContactListResult<M extends ContactDefinitions = ContactDefinitions> = {
     [K in keyof M & string]: {
         model: K
         records: ContactRecord<M[K]>[]
         nextCursor: string | null
+        hasMore: boolean
         count?: number
-        hooks: HookResult
+        hooks: ContactHookResult
     }
 }[keyof M & string]
-export type BulkBody<M extends ContactDefinitions> = {
+export type ContactBulkBody<M extends ContactDefinitions> = {
     items: (
-        | (TransitionBody<M> & { operation: 'transition' })
-        | (UpdateBody<M> & { operation: 'update' })
-        | (TargetBody<M> & { revision: number; operation: 'delete' })
+        | (ContactTransitionBody<M> & { operation: 'transition' })
+        | (ContactUpdateBody<M> & { operation: 'update' })
+        | (ContactTargetBody<M> & { revision: number; operation: 'delete' })
     )[]
 }
-export type BulkResult<M extends ContactDefinitions> = {
-    results: ({ status: 'success'; result: MutationResult<M> | DeleteResult } | { status: 'failed'; code: string })[]
+export type ContactBulkResult<M extends ContactDefinitions = ContactDefinitions> = {
+    results: (
+        | { status: 'success'; result: ContactMutationResult<M> | ContactDeleteResult }
+        | { status: 'failed'; id: string; error: { code: string; message: string } }
+    )[]
 }
 
-export type MaintenanceBody<M extends ContactDefinitions> = {
+export type ContactMaintenanceBody<M extends ContactDefinitions> = {
     [K in keyof M & string]:
+        | {
+              operation: 'create'
+              model: K
+              data: {
+                  [P in keyof M[K]['fields'] as OptionalInput<M[K]['fields'][P]> extends true ? never : P]: InputValue<
+                      M[K]['fields'][P]
+                  >
+              } & {
+                  [P in keyof M[K]['fields'] as OptionalInput<M[K]['fields'][P]> extends true ? P : never]?:
+                      | InputValue<M[K]['fields'][P]>
+                      | (M[K]['fields'][P] extends { required: false } ? null : never)
+              }
+              userId?: string | null
+              state?: keyof M[K]['states'] & string
+              idempotencyKey?: M[K] extends { idempotency: false } ? never : string
+          }
         | {
               operation: 'update'
               model: K
@@ -308,6 +410,6 @@ export type MaintenanceBody<M extends ContactDefinitions> = {
                       | (M[K]['fields'][P] extends { required: false } ? null : never)
               }>
           }
-        | (TransitionBody<Pick<M, K>> & { operation: 'transition' })
-        | (TargetBody<Pick<M, K>> & { operation: 'delete'; revision: number })
+        | (ContactTransitionBody<Pick<M, K>> & { operation: 'transition' })
+        | (ContactTargetBody<Pick<M, K>> & { operation: 'delete'; revision: number })
 }[keyof M & string]

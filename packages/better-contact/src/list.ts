@@ -3,7 +3,42 @@ import type { DBAdapter, Where } from '@better-auth/core/db/adapter'
 
 import { digest, pack, unpack } from './canonical'
 import { fail, filterOperators, object, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
-import type { ContactModel, ListQuery, StoredRecord } from './types'
+import type { ContactListQuery, ContactModel, StoredRecord } from './types'
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true })
+
+function encodeBase64Url(text: string): string {
+    let binary = ''
+    for (const byte of encoder.encode(text)) binary += String.fromCharCode(byte)
+    return btoa(binary).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
+}
+
+function decodeBase64Url(encoded: string): string {
+    if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) throw new TypeError('Invalid base64url')
+    const padded = encoded
+        .replace(/-/gu, '+')
+        .replace(/_/gu, '/')
+        .padEnd(Math.ceil(encoded.length / 4) * 4, '=')
+    const binary = atob(padded)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return decoder.decode(bytes)
+}
+
+export function compareUtf8(a: string, b: string): number {
+    const left = encoder.encode(a)
+    const right = encoder.encode(b)
+    const len = Math.min(left.length, right.length)
+    for (let i = 0; i < len; i++) {
+        if (left[i] !== right[i]) return left[i]! - right[i]!
+    }
+    return left.length - right.length
+}
+
+export function compareId(a: string, b: string, serial: boolean): number {
+    return serial ? Number(a) - Number(b) : compareUtf8(a, b)
+}
 
 function scalar(definition: ContactModel, name: string): DBFieldAttribute {
     const fields = recordFields(definition.fields)
@@ -41,7 +76,13 @@ function sameKey(a: Where['value'], b: Where['value']): boolean {
     if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
     return a === b
 }
-function orderTies(rows: StoredRecord[], field: DBFieldAttribute, key: string, direction: 'asc' | 'desc') {
+function orderTies(
+    rows: StoredRecord[],
+    field: DBFieldAttribute,
+    key: string,
+    direction: 'asc' | 'desc',
+    serial: boolean,
+) {
     const ordered: StoredRecord[] = []
     let index = 0
     while (index < rows.length) {
@@ -51,7 +92,7 @@ function orderTies(rows: StoredRecord[], field: DBFieldAttribute, key: string, d
         const group = rows.slice(index, end)
         if (group.length > 1)
             group.sort((left, right) => {
-                const cmp = left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+                const cmp = compareId(left.id, right.id, serial)
                 return direction === 'asc' ? cmp : -cmp
             })
         ordered.push(...group)
@@ -63,9 +104,10 @@ export async function listRecords(
     adapter: Pick<DBAdapter, 'findMany' | 'count'>,
     definition: ContactModel,
     name: string,
-    query: ListQuery,
+    query: ContactListQuery,
     policyScope: Where[],
     maxPage: number,
+    serial = false,
 ) {
     const limit = query.limit ?? Math.min(20, maxPage)
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPage) fail('LIMIT', 'Invalid contact page size')
@@ -112,9 +154,7 @@ export async function listRecords(
     let anchor: { value: Where['value']; id: string } | undefined
     if (query.cursor) {
         try {
-            const parsed = unpack(
-                new TextDecoder().decode(Uint8Array.from(atob(query.cursor), (char) => char.charCodeAt(0))),
-            )
+            const parsed = unpack(decodeBase64Url(query.cursor))
             if (
                 !object(parsed) ||
                 parsed.binding !== binding ||
@@ -168,7 +208,7 @@ export async function listRecords(
                 sortBy: sort,
             })
             if (batch.length < remaining) {
-                rows.push(...orderTies(batch, field, sort.field, sort.direction))
+                rows.push(...orderTies(batch, field, sort.field, sort.direction, serial))
             } else {
                 const tailValue = queryValue(field, batch.at(-1)![sort.field])
                 const prefix: StoredRecord[] = []
@@ -177,7 +217,7 @@ export async function listRecords(
                     if (sameKey(queryValue(field, row[sort.field]), tailValue)) tailFallback.push(row)
                     else prefix.push(row)
                 }
-                rows.push(...orderTies(prefix, field, sort.field, sort.direction))
+                rows.push(...orderTies(prefix, field, sort.field, sort.direction, serial))
                 const tailGroup = await adapter.findMany<StoredRecord>({
                     model,
                     where: [...where, { field: sort.field, value: tailValue }],
@@ -187,25 +227,22 @@ export async function listRecords(
                 rows.push(
                     ...(tailGroup.length
                         ? tailGroup
-                        : orderTies(tailFallback, field, sort.field, sort.direction).slice(0, limit + 1 - rows.length)),
+                        : orderTies(tailFallback, field, sort.field, sort.direction, serial).slice(
+                              0,
+                              limit + 1 - rows.length,
+                          )),
                 )
             }
         }
     }
+    const hasMore = rows.length > limit
     const page = rows.slice(0, limit)
     const last = page.at(-1)
     return {
         model: name,
         records: await Promise.all(page.map((row) => present(definition.fields, row))),
-        nextCursor:
-            rows.length > limit && last
-                ? btoa(
-                      Array.from(
-                          new TextEncoder().encode(pack({ binding, id: last.id, value: last[sort.field] })),
-                          (byte) => String.fromCharCode(byte),
-                      ).join(''),
-                  )
-                : null,
+        hasMore,
+        nextCursor: hasMore && last ? encodeBase64Url(pack({ binding, id: last.id, value: last[sort.field] })) : null,
         ...(query.count ? { count: await adapter.count({ model, where }) } : {}),
     }
 }

@@ -23,9 +23,11 @@ it('revives only explicit date paths and rejects every invalid path before mutat
             ['nested', 'dates', '0'],
             ['nested', 'dates', '0'],
         ]),
+        metadata([['nested', '*', 'missing']]),
         metadata([['__proto__', 'x']]),
         metadata([['constructor', 'prototype']]),
         metadata([['nested', 'dates', 0]]),
+        metadata([['nested', 'dates', '01']]),
         metadata([Array.from({ length: 33 }, () => 'x')]),
         ' '.repeat(dateHeaderLimit + 1),
     ]) {
@@ -81,11 +83,80 @@ it('keeps plain bodies/direct Dates and existing CORS exposure while describing 
             { value: iso, nested: { 日時: iso } },
         ],
     })
-    expect(responseHeaders.get('access-control-expose-headers')).toBe('x-existing, x-better-contact-dates')
+    expect(dateHeader).toBe('x-better-contact-date-paths')
+    expect(responseHeaders.get('access-control-expose-headers')).toBe('x-existing, x-better-contact-date-paths')
     expect(parseContactResponse(JSON.stringify(original), responseHeaders.get(dateHeader))).toEqual(original)
     const hiddenSerializer = Object.defineProperty({}, 'toJSON', { value: () => 'changed' })
     expect(() => contactResponse(context, { records: [hiddenSerializer] })).toThrow(/transport limits/u)
     expect(() => contactResponse(context, { records: [Array<string>(2)] })).toThrow(/transport limits/u)
+    expect(() => contactResponse(context, { records: [{ '*': new Date(iso) }] })).toThrow(/transport limits/u)
+})
+
+it('coalesces wildcard array paths for large pages and rejects overlapping or invalid wildcard metadata', () => {
+    const responseHeaders = new Headers()
+    const context = {
+        responseHeaders,
+        setHeader: (name: string, value: string) => {
+            responseHeaders.set(name, value)
+        },
+    }
+    const page = {
+        model: 'feedback',
+        records: Array.from({ length: 100 }, (_, i) => ({
+            id: `row_${i}`,
+            createdAt: new Date(iso),
+            updatedAt: new Date(iso),
+            resolvedAt: i % 2 === 0 ? new Date(iso) : null,
+            ...(i % 3 === 0 ? { extraAt: new Date(iso) } : {}),
+            events: [{ at: new Date(iso) }, { at: new Date(iso) }],
+        })),
+        nextCursor: null,
+        hasMore: false,
+    }
+    expect(contactResponse(context, page)).toBe(page)
+    const header = responseHeaders.get(dateHeader)!
+    expect(header.length).toBeLessThan(300)
+    expect(JSON.parse(header)).toEqual({
+        v: 1,
+        paths: [
+            ['records', '*', 'createdAt'],
+            ['records', '*', 'updatedAt'],
+            ['records', '*', 'resolvedAt'],
+            ['records', '*', 'extraAt'],
+            ['records', '*', 'events', '*', 'at'],
+        ],
+    })
+    expect(parseContactResponse(JSON.stringify(page), header)).toEqual(
+        JSON.parse(JSON.stringify(page, (_k, v) => v)) && page,
+    )
+    const json = JSON.stringify(page)
+    expect(() =>
+        parseContactResponse(
+            json,
+            metadata([
+                ['records', '*', 'createdAt'],
+                ['records', '0', 'createdAt'],
+            ]),
+        ),
+    ).toThrow(/contact date metadata/u)
+    expect(() =>
+        parseContactResponse(JSON.stringify({ records: [] }), metadata([['records', '*', 'createdAt']])),
+    ).toThrow(/contact date metadata/u)
+    expect(() =>
+        parseContactResponse(
+            JSON.stringify({ records: [{ createdAt: null }] }),
+            metadata([['records', '*', 'createdAt']]),
+        ),
+    ).toThrow(/contact date metadata/u)
+    expect(() =>
+        parseContactResponse(JSON.stringify({ records: { a: iso } }), metadata([['records', '*', 'a']])),
+    ).toThrow(/contact date metadata/u)
+    expect(() =>
+        parseContactResponse(
+            JSON.stringify({ records: [{ createdAt: iso }, { createdAt: 'not-a-date' }] }),
+            metadata([['records', '*', 'createdAt']]),
+        ),
+    ).toThrow(/contact date metadata/u)
 })
 
 it('bounds date metadata and preserves accepted identities for mutations and partial bulk output failures', () => {
@@ -115,7 +186,7 @@ it('bounds date metadata and preserves accepted identities for mutations and par
     const bulk = {
         results: [
             { status: 'success', result: saved },
-            { status: 'failed', code: 'CONTACT_NOT_FOUND' },
+            { status: 'failed', id: 'missing', error: { code: 'CONTACT_NOT_FOUND', message: 'Unavailable' } },
             { status: 'success', result: { deleted: true } },
         ],
     }
@@ -131,6 +202,7 @@ it('bounds date metadata and preserves accepted identities for mutations and par
 it('supports relative same-origin contact routes when baseURL is omitted and 100-row list metadata', () => {
     expect(isContactRequest('/api/auth/contact/feedback/create', undefined)).toBe(true)
     expect(isContactRequest('/contact/create', '')).toBe(true)
+    expect(isContactRequest('//evil.test/api/auth/contact/create', undefined)).toBe(false)
     expect(isContactRequest('https://elsewhere.test/api/auth/contact/create', undefined)).toBe(false)
     expect(isContactRequest('/api/auth/sign-in/email', undefined)).toBe(false)
     const responseHeaders = new Headers()
@@ -148,6 +220,7 @@ it('supports relative same-origin contact routes when baseURL is omitted and 100
             updatedAt: new Date(iso),
         })),
         nextCursor: null,
+        hasMore: false,
     }
     expect(contactResponse(context, page)).toBe(page)
     expect(responseHeaders.get(dateHeader)!.length).toBeLessThanOrEqual(dateHeaderLimit)

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { APIError } from 'better-auth'
 import { expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
@@ -85,7 +86,10 @@ it('protects by default without reserving rejected submissions or repeating hook
     try {
         const user = await app.user(),
             body = { model: 'report' as const, data: { text: 'accepted' }, idempotencyKey: key() }
-        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toThrow('veto')
+        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+            statusCode: 500,
+            body: { code: 'CONTACT_HOOK_FAILED' },
+        })
         expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(0)
         expect(
             app.database.prepare("SELECT name FROM sqlite_master WHERE name='contact__receipt'").get(),
@@ -423,6 +427,78 @@ it('uses versioned canonical content and fails closed on changed normalization',
         app.database.prepare('UPDATE contact_report SET submissionFingerprint=?').run('v0:unknown')
         expect((await app.request('create', body, user.headers)).status).toBe(409)
         expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(1)
+    } finally {
+        app.close()
+    }
+})
+
+it('skips resolve on idempotency replay, excludes resolved values from fingerprint, and fails closed on replay policy throws', async () => {
+    let counter = 0
+    let replayMode: 'allow' | 'deny' | 'throw' | 'api' = 'allow'
+    const resolvedValues: string[] = []
+    const app = await setup({
+        models: {
+            report: {
+                fields: {
+                    text: { type: 'string' },
+                    resolvedTag: {
+                        type: 'string',
+                        input: false,
+                        resolve: () => {
+                            counter += 1
+                            const value = `tag-${counter}`
+                            resolvedValues.push(value)
+                            return value
+                        },
+                    },
+                },
+                states: { received: { default: true } },
+                access: { create: () => true },
+                idempotency: {
+                    replay: () => {
+                        if (replayMode === 'deny') return false
+                        if (replayMode === 'throw') throw new Error('replay exploded')
+                        if (replayMode === 'api')
+                            throw new APIError('FORBIDDEN', { code: 'REPLAY_BLOCKED', message: 'No replay' })
+                        return true
+                    },
+                },
+            },
+        },
+    })
+    try {
+        const user = await app.user()
+        const body = { model: 'report' as const, data: { text: 'hello' }, idempotencyKey: key() }
+        const first = await app.auth.api.createContact({ headers: user.headers, body })
+        expect(first.replayed).toBe(false)
+        if (first.replayed) throw new Error('Expected created record')
+        expect(first.record).toMatchObject({ text: 'hello', resolvedTag: 'tag-1' })
+        expect(resolvedValues).toEqual(['tag-1'])
+
+        // Replay must NOT invoke resolve again, and must NOT conflict even though resolve would yield tag-2.
+        const replay = await app.auth.api.createContact({ headers: user.headers, body })
+        expect(replay).toEqual({
+            model: 'report',
+            id: first.id,
+            accepted: true,
+            replayed: true,
+        })
+        expect(resolvedValues).toEqual(['tag-1'])
+
+        // Non-APIError throw in idempotency.replay fails closed as CONTACT_NOT_FOUND (record-scoped policy).
+        replayMode = 'throw'
+        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+            statusCode: 404,
+            body: { code: 'CONTACT_NOT_FOUND' },
+        })
+        expect(resolvedValues).toEqual(['tag-1'])
+
+        // Explicit APIError in idempotency.replay is rethrown as-is.
+        replayMode = 'api'
+        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+            statusCode: 403,
+            body: { code: 'REPLAY_BLOCKED', message: 'No replay' },
+        })
     } finally {
         app.close()
     }

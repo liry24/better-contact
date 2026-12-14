@@ -9,7 +9,13 @@ import type { ContactFields, ContactModels, StoredRecord } from './types'
 export function fail(
     code: string,
     message: string,
-    status: 'BAD_REQUEST' | 'NOT_FOUND' | 'CONFLICT' | 'FORBIDDEN' | 'TOO_MANY_REQUESTS' = 'BAD_REQUEST',
+    status:
+        | 'BAD_REQUEST'
+        | 'NOT_FOUND'
+        | 'CONFLICT'
+        | 'FORBIDDEN'
+        | 'TOO_MANY_REQUESTS'
+        | 'INTERNAL_SERVER_ERROR' = 'BAD_REQUEST',
 ): never {
     throw APIError.from(status, { code: `CONTACT_${code}`, message })
 }
@@ -174,8 +180,19 @@ export function buildSchema(models: ContactModels) {
                     : ['string', 'number', 'boolean', 'date', 'json', 'string[]', 'number[]'].includes(field.type))
             )
                 throw new Error(`Unsupported contact storage mapping: ${key}`)
-            if (field.input === false && field.required !== false && field.defaultValue === undefined)
-                throw new Error(`Required managed contact field needs a default: ${key}`)
+            if (field.validate && field.validator?.input)
+                throw new Error(`Conflicting contact input validators: ${key}`)
+            if (field.resolve !== undefined && typeof field.resolve !== 'function')
+                throw new Error(`Unsupported contact resolve configuration: ${key}`)
+            if (field.resolve !== undefined && field.input !== false)
+                throw new Error(`Contact resolve requires input: false on field: ${key}`)
+            if (
+                field.input === false &&
+                field.required !== false &&
+                field.defaultValue === undefined &&
+                field.resolve === undefined
+            )
+                throw new Error(`Required managed contact field needs a default or resolve: ${key}`)
         }
         schema[tableName(model)] = { modelName, fields: { ...core, ...applicationFields(definition.fields) } }
         if (
@@ -275,6 +292,7 @@ export async function prepare(
         let value = input[key]
         // A replay only validates submitted values: no factories or omitted-value validators run again.
         if (defaults?.replay && value === undefined) continue
+        if (mode === 'create' && field.resolve !== undefined && value === undefined) continue
         // Native defaults/onUpdate are materialized once so policies see the exact proposed values.
         // Passing them explicitly prevents the adapter from running their factories a second time.
         let generated = false
@@ -291,9 +309,10 @@ export async function prepare(
             value = field.onUpdate()
             generated = true
         }
-        if (!generated && field.validator?.input && !(value == null && field.required === false)) {
+        const inputValidator = field.validate ?? field.validator?.input
+        if (!generated && inputValidator && !(value == null && field.required === false)) {
             try {
-                const validated = await field.validator.input['~standard'].validate(value)
+                const validated = await inputValidator['~standard'].validate(value)
                 if (validated.issues) fail('VALIDATION', 'Contact field validation failed')
                 value = validated.value
             } catch {

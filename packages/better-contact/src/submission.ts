@@ -9,20 +9,34 @@ export type ContactAdapter = Pick<
     'create' | 'findOne' | 'findMany' | 'count' | 'incrementOne' | 'consumeOne'
 >
 
-export async function submissionToken(
-    definition: ContactModel,
-    actor: { session: ContactSession; headers: Headers },
-    model: string,
-    key: unknown,
-) {
+export function validateIdempotencyKey(key: unknown): string {
     if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/u.test(key))
         fail(
             'IDEMPOTENCY_KEY',
             'Use a 16–128 character submission key containing letters, numbers, hyphens or underscores',
         )
-    const settings = definition.idempotency || {}
-    const identity =
-        actor.session?.user.id ?? (await settings.anonymousScope?.({ model, headers: new Headers(actor.headers) }))
+    return key
+}
+
+export async function resolveAnonymousScope(
+    definition: ContactModel,
+    actor: { session: ContactSession; headers: Headers },
+    model: string,
+): Promise<string | null> {
+    if (actor.session || !definition.idempotency || !definition.idempotency.anonymousScope) return null
+    return (await definition.idempotency.anonymousScope({ model, headers: new Headers(actor.headers) })) ?? null
+}
+
+export async function submissionToken(
+    actor: { session: ContactSession },
+    model: string,
+    key: string,
+    anonymousScope: string | null,
+    managed = false,
+    userId?: string | null,
+) {
+    if (managed) return 'v1:' + (await digest(['contact-token-v1', model, 'managed', userId ?? null, key]))
+    const identity = actor.session?.user.id ?? anonymousScope
     if (typeof identity !== 'string' || !identity.length || identity.length > 512)
         fail(
             'IDEMPOTENCY_SCOPE',

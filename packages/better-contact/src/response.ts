@@ -2,27 +2,32 @@ import { fail } from './schema'
 import { dateDepthLimit, dateHeader, dateHeaderLimit, datePathLimit, objectValue, unsafePathKeys } from './wire'
 
 type ResponseHeaders = { setHeader: (name: string, value: string) => void; responseHeaders: Headers }
+
+function isCompatiblePath(target: unknown, path: readonly string[], index = 0): boolean {
+    if (index === path.length) {
+        return target === null || target === undefined || (target instanceof Date && Number.isFinite(target.getTime()))
+    }
+    const key = path[index]!
+    if (key === '*') return Array.isArray(target) && target.every((item) => isCompatiblePath(item, path, index + 1))
+    if (!objectValue(target)) return false
+    if (Array.isArray(target) && !/^(?:0|[1-9]\d*)$/u.test(key)) return false
+    if (!Object.hasOwn(target, key) || target[key] === undefined) return true
+    return isCompatiblePath(target[key], path, index + 1)
+}
+
 function dateMetadata(value: unknown): string {
-    const paths: string[][] = []
     const ancestors = new Set<object>()
     let nodes = 0
-    function visit(current: unknown, path: string[]) {
-        if (++nodes > 100_000 || path.length > dateDepthLimit) throw new Error('Contact output traversal limit')
+    function collect(current: unknown, depth: number): string[][] {
+        if (++nodes > 100_000 || depth > dateDepthLimit) throw new Error('Contact output traversal limit')
         if (current instanceof Date) {
-            if (
-                !path.length ||
-                !Number.isFinite(current.getTime()) ||
-                current.toJSON !== Date.prototype.toJSON ||
-                path.some((key) => unsafePathKeys.has(key))
-            )
+            if (depth === 0 || !Number.isFinite(current.getTime()) || current.toJSON !== Date.prototype.toJSON)
                 throw new Error('Unsupported contact date output')
-            paths.push(path)
-            if (paths.length > datePathLimit) throw new Error('Contact date path limit')
-            return
+            return [[]]
         }
         if (current === null || current === undefined || typeof current === 'string' || typeof current === 'boolean')
-            return
-        if (typeof current === 'number' && Number.isFinite(current)) return
+            return []
+        if (typeof current === 'number' && Number.isFinite(current)) return []
         if (
             !objectValue(current) ||
             ancestors.has(current) ||
@@ -33,17 +38,39 @@ function dateMetadata(value: unknown): string {
         if (keys.length !== (Array.isArray(current) ? current.length + 1 : Object.keys(current).length))
             throw new Error('Unsupported contact output properties')
         ancestors.add(current)
+        const entries: { key: string; paths: string[][] }[] = []
         for (const [key, child] of Object.entries(current)) {
             if (
                 Array.isArray(current) &&
                 (!/^(?:0|[1-9]\d*)$/u.test(key) || Number(key) >= current.length || child === undefined)
             )
                 throw new Error('Unsupported contact array output')
-            visit(child, [...path, key])
+            const childPaths = collect(child, depth + 1)
+            if (childPaths.length && (unsafePathKeys.has(key) || (!Array.isArray(current) && key === '*')))
+                throw new Error('Unsupported contact date output')
+            entries.push({ key, paths: childPaths })
         }
         ancestors.delete(current)
+        if (!Array.isArray(current)) return entries.flatMap(({ key, paths }) => paths.map((path) => [key, ...path]))
+        const checked = new Set<string>()
+        const merged = new Map<string, string[]>()
+        for (const { paths } of entries) {
+            for (const path of paths) {
+                const identity = JSON.stringify(path)
+                if (checked.has(identity)) continue
+                checked.add(identity)
+                if (current.every((item: unknown) => isCompatiblePath(item, path))) merged.set(identity, path)
+            }
+        }
+        return [
+            ...[...merged.values()].map((path) => ['*', ...path]),
+            ...entries.flatMap(({ key, paths }) =>
+                paths.filter((path) => !merged.has(JSON.stringify(path))).map((path) => [key, ...path]),
+            ),
+        ]
     }
-    visit(value, [])
+    const paths = collect(value, 0)
+    if (paths.length > datePathLimit) throw new Error('Contact date path limit')
     // Header values must be ASCII even when a JSON output validator creates Unicode keys.
     const encoded = JSON.stringify({ v: 1, paths }).replace(/[^\x20-\x7e]/gu, (character) =>
         character

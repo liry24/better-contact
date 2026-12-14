@@ -26,13 +26,16 @@ export const auth = betterAuth({
           fields: {
             message: {
               type: 'string',
-              validator: {
-                input: z.string().trim().min(1).max(2000),
-              },
+              validate: z.string().trim().min(1).max(2000), // Or validator: { input, output }
+            },
+            clientIp: {
+              type: 'string',
+              input: false, // Server-managed field resolved after validation and access checks
+              resolve: ({ headers }) => headers?.get('x-forwarded-for') ?? 'unknown',
             },
             priority: {
               type: 'number',
-              input: false, // Server-managed field
+              input: false,
               defaultValue: 0,
             },
           },
@@ -83,11 +86,11 @@ const { data, error } = await client.contact.feedback.create({
 
 On the server, call `auth.api.feedbackCreateContact({ body: { data }, headers })` or the generic `auth.api.createContact({ body: { model: 'feedback', data }, headers })`. Both enforce the same validation and access policies as HTTP.
 
-> **Proxy / CORS note:** Preserve the `x-better-contact-dates` response header through proxies and CORS so the client can restore `Date` values.
+> **Proxy / CORS note:** Preserve the `x-better-contact-date-paths` response header through proxies and CORS so `contactClient` can restore `Date` values.
 
 ## Access Control & Listing
 
-**Everything is denied by default**, including reading your own submission. Configure `access` callbacks (`create`, `read`, `update`, `transition`, `delete`, `list`) per model.
+**Everything is denied by default**, including reading your own submission. Configure `access` callbacks (`create`, `read`, `update`, `transition`, `delete`, `list`) per model. Policies fail closed: returning `false` (or throwing a non-`APIError`) denies the operation (`403 CONTACT_ACCESS_DENIED` on `create`/`list` and idempotency replay; `404 CONTACT_NOT_FOUND` on record-scoped `read`/`update`/`transition`/`delete`), while throwing an explicit `APIError` preserves that error as-is.
 
 `access.list` returns `false` or a database filter scope (`{ where: [...] }`):
 
@@ -104,7 +107,7 @@ list: {
 },
 ```
 
-Client queries are always ANDed with the policy scope:
+Client queries are always ANDed with the policy scope, returning `{ model, records, hasMore, nextCursor, count? }` with URL-safe Base64url cursors:
 
 ```ts
 const { data } = await client.contact.feedback.list({
@@ -114,6 +117,9 @@ const { data } = await client.contact.feedback.list({
   count: true,
   limit: 20,
 })
+if (data?.hasMore && data.nextCursor) {
+  // Fetch the next page with cursor: data.nextCursor
+}
 ```
 
 ## Operations & Lifecycle
@@ -130,9 +136,11 @@ const { data } = await client.contact.feedback.list({
 
 Every operation also has a model-bound shortcut (e.g. `client.contact.feedback.transition`, `auth.api.feedbackTransitionContact`) that omits `model`.
 
-- **Optimistic locking:** `update`, `transition`, and `delete` require the latest `revision` and return `CONTACT_CONFLICT` on concurrent edits.
-- **Hooks:** Models support `before`/`after` hooks per operation; states support `beforeEnter`/`afterEnter` and `beforeLeave`/`afterLeave`. Keep external side effects in `after` hooks (they are best-effort and never roll back a saved write).
-- **Maintenance API:** `auth.api.maintainContact` is a **server-only** API for `update`, `transition`, and `delete` that bypasses `access` policies and allows `input: false` fields while keeping validation, revision checks, and hooks.
+- **Field validation & server resolution:** Each `ContactField` accepts either the `validate` Standard Schema shorthand or `validator: { input, output }` (mutually exclusive). Fields with `input: false` may define `resolve: (context: ContactResolveContext) => ...` (evaluated on `create` after `prepare`, `access`, `guard`, and replay checks in declaration order; skipped on idempotency replay and excluded from the submission fingerprint).
+- **Optimistic locking:** `update`, `transition`, and `delete` require the latest `revision` and return `CONTACT_CONFLICT` on concurrent edits. `bulkContacts` returns ordered `{ status: 'success', result }` / `{ status: 'failed', id, error: { code, message } }` entries.
+- **Hooks:** Models support `before`/`after` hooks per operation; states support `beforeEnter`/`afterEnter` and `beforeLeave`/`afterLeave`. Hooks must not return `boolean` values (`before` hooks throwing `APIError` rethrow as-is, while non-`APIError` throws or `boolean` returns fail with `CONTACT_HOOK_FAILED`). Keep external side effects in `after` hooks: mutations return `hooks: { status: 'completed' | 'failed' | 'skipped', failed }` (`skipped` when no `after` hook runs or on no-op `update`/`transition`, `failed` with `onHookError` invoked when any `after` hook throws or returns a `boolean`).
+- **Maintenance API:** `auth.api.maintainContact` is a **server-only** API for `create`, `update`, `transition`, and `delete` (`{ operation: 'create', model, data, userId?, state?, idempotencyKey? }` creates records with optional `userId`/`state`/`idempotencyKey`, evaluating `resolve` only for omitted managed fields) that bypasses `access`, `guard`, rate limits, and `input: false` restrictions while keeping validation, revision checks, and hooks.
+- **Type exports:** Key public `Contact*` types (`ContactOptions`, `ContactModel`, `ContactField`, `ContactResolveContext`, `ContactHookStatus`, `ContactHookResult`, `ContactCreateResult`, `ContactListResult`, `ContactBulkResult`, `ContactMaintenanceBody`, etc.) are exported from `better-contact` and re-exported where applicable from `better-contact/client`.
 
 ## Idempotency
 
@@ -164,7 +172,7 @@ schema: {
 }
 ```
 
-Default limits (`limits`): `maxBytes` (`16 KiB`), `maxPage` (`100`), `maxBulk` (`50`, max `100`), and `createsPerMinute` (`60` per model per actor per instance). Use `guard` for shared cross-instance rate limiting.
+Default limits (`limits`): `maxBytes` (`16 KiB`), `maxPage` (`100`), `maxBulk` (`50`, max `100`), and `createsPerMinute` (`60` per model per actor per instance; anonymous callers with `idempotency.anonymousScope` are bucketed per resolved scope, or set `createsPerMinute: false` to disable the in-process limiter when using a distributed `guard`).
 
 ## Development
 
@@ -173,4 +181,4 @@ vp install --frozen-lockfile
 vp run check
 ```
 
-MIT licensed.
+[MIT](LICENSE), Copyright (c) 2026 Liry24.

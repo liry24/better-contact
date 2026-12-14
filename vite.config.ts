@@ -32,10 +32,17 @@ export default defineConfig({
     },
     tsconfig: 'test/tsconfig.json',
     test: {
-        include: ['test/**/*.test.ts'],
         fileParallelism: false,
         maxWorkers: 1,
-        hookTimeout: 300_000,
-        testTimeout: 300_000,
+        projects: ['unit', 'integration', 'consumer'].map((name) => ({
+            test: {
+                name,
+                include: [`test/${name}/**/*.test.ts`],
+                environment: 'node',
+                fileParallelism: false,
+                hookTimeout: 300_000,
+                testTimeout: 300_000,
+            },
+        })),
     },
 })

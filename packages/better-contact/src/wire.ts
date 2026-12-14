@@ -1,5 +1,5 @@
 // Private, versioned transport metadata. Application data stays in ordinary JSON.
-export const dateHeader = 'x-better-contact-dates'
+export const dateHeader = 'x-better-contact-date-paths'
 export const dateHeaderLimit = 8192
 export const dateDepthLimit = 32
 export const datePathLimit = 512

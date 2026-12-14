@@ -5,7 +5,14 @@ import * as z from 'zod'
 
 import { contactClient } from '../packages/better-contact/src/client'
 import { contact } from '../packages/better-contact/src/index'
-import type { ContactInput, ContactRecord, CreateBody, JsonValue } from '../packages/better-contact/src/index'
+import type {
+    ContactCreateBody,
+    ContactHookStatus,
+    ContactInput,
+    ContactJsonValue,
+    ContactRecord,
+    ContactResolveContext,
+} from '../packages/better-contact/src/index'
 
 type IsAny<T> = 0 extends 1 & T ? true : false
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Generic function comparison detects exact type equality, including any widening.
@@ -15,6 +22,7 @@ const assertType = <_T extends true>() => {}
 const auth = betterAuth({
     plugins: [
         contact({
+            limits: { createsPerMinute: false },
             guard(event) {
                 assertType<Equal<IsAny<typeof event>, false>>()
                 if (event.model === 'feedback') assertType<Equal<typeof event.changes.score, number | undefined>>()
@@ -26,10 +34,22 @@ const auth = betterAuth({
                 feedback: {
                     idempotency: false,
                     fields: {
-                        message: { type: 'string', validator: { input: v.pipe(v.string(), v.trim()) } },
+                        message: { type: 'string', validate: v.pipe(v.string(), v.trim()) },
                         score: { type: 'number', validator: { input: z.string().transform(Number) } },
+                        kind: { type: 'string', validate: z.enum(['bug', 'idea']) },
+                        meta: { type: 'json', required: false, validate: z.object({ tag: z.string() }) },
+                        occurredAt: { type: 'date', required: false, validate: z.iso.datetime() },
                         hidden: { type: 'string', input: false, returned: false, defaultValue: 'private' },
                         priority: { type: 'number', input: false, defaultValue: 0 },
+                        resolvedSource: {
+                            type: 'string',
+                            input: false,
+                            resolve: (ctx: ContactResolveContext) => {
+                                assertType<Equal<IsAny<typeof ctx>, false>>()
+                                assertType<Equal<typeof ctx.operation, 'create'>>()
+                                return ctx.headers.get('x-source') ?? 'direct'
+                            },
+                        },
                         serialized: {
                             type: 'json',
                             defaultValue: {},
@@ -52,6 +72,7 @@ const auth = betterAuth({
                                     assertType<Equal<typeof event.model, 'feedback'>>()
                                     assertType<Equal<typeof event.targetState, 'received' | 'reviewed' | null>>()
                                     assertType<Equal<IsAny<typeof event>, false>>()
+                                    assertType<Equal<typeof event.changes.resolvedSource, string | undefined>>()
                                 },
                             },
                         },
@@ -62,6 +83,8 @@ const auth = betterAuth({
                             assertType<Equal<typeof event.model, 'feedback'>>()
                             assertType<Equal<typeof event.operation, 'create'>>()
                             assertType<Equal<typeof event.changes.score, number | undefined>>()
+                            assertType<Equal<typeof event.changes.kind, 'bug' | 'idea' | undefined>>()
+                            assertType<Equal<typeof event.changes.occurredAt, Date | null | undefined>>()
                             assertType<Equal<IsAny<typeof event.changes>, false>>()
                             // @ts-expect-error Input validation has already produced a native number.
                             const wrong: string = event.changes.score
@@ -97,7 +120,7 @@ const auth = betterAuth({
                                 assertType<Equal<typeof event.record.hidden, string>>()
                                 // Adapter output has run; response validation has not run in this hook.
                                 assertType<Equal<typeof event.record.encoded, number | null | undefined>>()
-                                assertType<Equal<typeof event.record.serialized, JsonValue>>()
+                                assertType<Equal<typeof event.record.serialized, ContactJsonValue>>()
                                 assertType<Equal<typeof event.record.encodedDate, Date | string | null | undefined>>()
                                 assertType<
                                     Equal<typeof event.record.encodedBoolean, number | boolean | null | undefined>
@@ -107,7 +130,9 @@ const auth = betterAuth({
                                 assertType<Equal<IsAny<typeof page>, false>>()
                                 if (page.model === 'inquiry') {
                                     const question: string | undefined = page.records[0]?.question
+                                    const hasMore: boolean = page.hasMore
                                     void question
+                                    void hasMore
                                 }
                             },
                         },
@@ -136,6 +161,23 @@ const auth = betterAuth({
     ],
 })
 const client = createAuthClient({ plugins: [contactClient<typeof auth>()] })
+const defaultClient = createAuthClient({ plugins: [contactClient()] })
+const readonlyAuth = {
+    options: {
+        plugins: [
+            contact({
+                models: {
+                    note: {
+                        idempotency: false,
+                        fields: { body: { type: 'string' } },
+                        states: { open: { default: true } },
+                    },
+                },
+            }),
+        ] as const,
+    },
+}
+const readonlyClient = createAuthClient({ plugins: [contactClient<typeof readonlyAuth>()] })
 
 const definition = { fields: { text: { type: 'string' as const } }, states: { received: { default: true } } }
 contact({
@@ -216,37 +258,51 @@ assertType<Equal<IsAny<typeof auth.api.feedbackCreateContact>, false>>()
 assertType<Equal<IsAny<typeof auth.api.createContact>, false>>()
 assertType<Equal<IsAny<typeof client.contact>, false>>()
 assertType<Equal<IsAny<typeof client.contact.feedback.create>, false>>()
+assertType<Equal<IsAny<typeof defaultClient.contact>, false>>()
+assertType<Equal<IsAny<typeof readonlyClient.contact.note.create>, false>>()
 assertType<Equal<IsAny<Plugin['schema']['contact_feedback']['fields']['message']>, false>>()
 assertType<Equal<Plugin['schema']['contact_feedback']['fields']['message']['type'], 'string'>>()
 assertType<Equal<IsAny<ContactInput<Models['feedback']['fields']>>, false>>()
 assertType<Equal<IsAny<ContactRecord<Models['feedback']>>, false>>()
 
 async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
-    const fixed = await client.contact.feedback.create({ data: { message: 'hi', score: '2' } })
+    const fixed = await client.contact.feedback.create({ data: { message: 'hi', score: '2', kind: 'bug' } })
     assertType<Equal<IsAny<typeof fixed.data>, false>>()
     if (fixed.data?.record) {
         assertType<Equal<typeof fixed.data.model, 'feedback'>>()
         assertType<Equal<typeof fixed.data.record.score, number>>()
+        assertType<Equal<typeof fixed.data.record.kind, 'bug' | 'idea'>>()
+        assertType<Equal<typeof fixed.data.record.meta, { tag: string } | null | undefined>>()
+        assertType<Equal<typeof fixed.data.record.occurredAt, Date | null | undefined>>()
+        assertType<Equal<typeof fixed.data.record.resolvedSource, string>>()
         assertType<Equal<typeof fixed.data.record.encoded, string | null | undefined>>()
-        assertType<Equal<typeof fixed.data.record.serialized, JsonValue>>()
+        assertType<Equal<typeof fixed.data.record.serialized, ContactJsonValue>>()
+        assertType<Equal<typeof fixed.data.hooks.status, ContactHookStatus>>()
         // @ts-expect-error Native JSON decoding happens after an output transform returning encoded JSON.
         const encodedText: string = fixed.data.record.serialized
         void encodedText
         // @ts-expect-error Hidden output fields stay server-only.
         void fixed.data.record.hidden
     }
-    await client.contact.feedback.list({})
+    const page = await client.contact.feedback.list({})
+    if (page.data) assertType<Equal<typeof page.data.hasMore, boolean>>()
     await client.contact.feedback.read({ id: 'a' })
     await client.contact.feedback.update({ id: 'a', revision: 0, data: { score: '3' } })
     await client.contact.feedback.transition({ id: 'a', revision: 0, state: 'reviewed' })
     await client.contact.feedback.delete({ id: 'a', revision: 0 })
-    await client.contact.feedback.bulk({
+    const bulkRes = await client.contact.feedback.bulk({
         items: [{ operation: 'transition', id: 'a', revision: 0, state: 'reviewed' }],
     })
+    const firstBulk = bulkRes.data?.results[0]
+    if (firstBulk?.status === 'failed') {
+        assertType<Equal<typeof firstBulk.id, string>>()
+        assertType<Equal<typeof firstBulk.error, { code: string; message: string }>>()
+    }
     await client.contact.abuseReport.create({ data: { target: 'a' } })
-    const body: CreateBody<Models> =
+    await readonlyClient.contact.note.create({ data: { body: 'hi' } })
+    const body: ContactCreateBody<Models> =
         model === 'feedback'
-            ? { model, data: { message: 'hi', score: '1' } }
+            ? { model, data: { message: 'hi', score: '1', kind: 'idea' } }
             : { model, data: { question: 'hello' }, idempotencyKey: 'retry' }
     const generic = await client.contact.create(body)
     if (generic.data?.model === 'inquiry' && !generic.data.replayed && generic.data.record) {
@@ -258,19 +314,21 @@ async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
     if (dynamic === 'inquiry')
         await client.contact.create({ model: dynamic, data: { question: 'hello' }, idempotencyKey: 'retry' })
     // @ts-expect-error Union model plus one model's data is not a discriminated input.
-    await client.contact.create({ model, data: { message: 'hi', score: '1' }, idempotencyKey: 'retry' })
+    await client.contact.create({ model, data: { message: 'hi', score: '1', kind: 'bug' }, idempotencyKey: 'retry' })
     // @ts-expect-error Runtime names must be narrowed.
     await client.contact.create({ model: dynamic, data: { question: 'hello' }, idempotencyKey: 'retry' })
     // @ts-expect-error Model typo.
-    await client.contact.feedbak.create({ data: { message: 'hi', score: '1' } })
+    await client.contact.feedbak.create({ data: { message: 'hi', score: '1', kind: 'bug' } })
     // @ts-expect-error Operation typo.
     await client.contact.feedback.upsert({ data: {} })
     // @ts-expect-error Fixed-model callers cannot spoof the binding.
-    await client.contact.feedback.create({ model: 'inquiry', data: { message: 'hi', score: '1' } })
+    await client.contact.feedback.create({ model: 'inquiry', data: { message: 'hi', score: '1', kind: 'bug' } })
     // @ts-expect-error Zod input is a string.
-    await client.contact.feedback.create({ data: { message: 'hi', score: 1 } })
+    await client.contact.feedback.create({ data: { message: 'hi', score: 1, kind: 'bug' } })
     // @ts-expect-error Valibot input is a string.
-    await client.contact.feedback.create({ data: { message: 1, score: '1' } })
+    await client.contact.feedback.create({ data: { message: 1, score: '1', kind: 'bug' } })
+    // @ts-expect-error Enum validate shorthand rejects invalid values.
+    await client.contact.feedback.create({ data: { message: 'hi', score: '1', kind: 'other' } })
     // @ts-expect-error Managed fields cannot be supplied.
     await client.contact.feedback.update({ id: 'a', revision: 0, data: { priority: 1 } })
     // @ts-expect-error State belongs to another model.
