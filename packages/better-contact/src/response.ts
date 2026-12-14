@@ -104,7 +104,12 @@ export function contactResponse<T extends object>(context: ResponseHeaders, resu
                 }),
             }
         }
-        if (!fallback) fail('OUTPUT', 'Contact output exceeds supported transport limits; reduce the page size')
+        if (!fallback)
+            fail(
+                'OUTPUT',
+                'Contact output exceeds supported transport limits; reduce the page size',
+                'INTERNAL_SERVER_ERROR',
+            )
         metadata = dateMetadata(fallback)
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only mutation record/output variants change; every public mutation explicitly permits this saved-output failure.
         output = fallback as T

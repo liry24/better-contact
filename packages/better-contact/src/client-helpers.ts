@@ -1,0 +1,474 @@
+import type {
+    ContactDefinition,
+    ContactHookResult,
+    ContactInput,
+    ContactListQuery,
+    ContactRecord,
+    ContactScopeTerm,
+} from './types'
+
+export type ContactError = {
+    code?: string | undefined
+    message?: string | undefined
+    status?: number | undefined
+    statusText?: string | undefined
+}
+
+export type ContactFetchResponse<T> = { data: T; error: null } | { data: null; error: ContactError }
+
+export type NormalizedCreateResult<D = ContactDefinition, K extends string = string> = {
+    model: K
+    id: string
+    accepted: true
+    replayed: boolean
+    revision: number | null
+    record: (D extends ContactDefinition ? ContactRecord<D> : D) | null
+    output: 'ok' | 'failed' | null
+    hooks: ContactHookResult | null
+}
+
+export type ContactSubmitterOptions = {
+    generateKey?: (() => string) | undefined
+}
+
+export type ContactSubmitter<
+    D = ContactDefinition,
+    K extends string = string,
+    TInput = D extends ContactDefinition ? ContactInput<D['fields']> : Record<string, unknown>,
+> = {
+    readonly pendingKey: string | null
+    submit: (data: TInput) => Promise<ContactFetchResponse<NormalizedCreateResult<D, K>>>
+    reset: () => void
+}
+
+type RawCreateResult<K extends string = string, R = unknown> =
+    | {
+          model: K
+          id: string
+          revision: number
+          record: R | null
+          output: 'ok' | 'failed'
+          hooks: ContactHookResult
+          changed: boolean
+          accepted: true
+          replayed: false
+      }
+    | {
+          model: K
+          id: string
+          accepted: true
+          replayed: true
+      }
+
+type ExtractResultModel<T> = Extract<T, { replayed: false }> extends { model: infer K extends string } ? K : string
+type ExtractResultRecord<T> =
+    Extract<T, { replayed: false }> extends { record: (infer R) | null } ? Exclude<R, null> : Record<string, unknown>
+
+const keyPattern = /^[A-Za-z0-9_-]{16,128}$/u
+
+function canonicalValue(value: unknown, seen = new Set<object>()): unknown {
+    if (value === undefined) return ['u']
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+    if (typeof value === 'number') {
+        if (Number.isNaN(value)) return ['n', 'NaN']
+        if (Object.is(value, -0)) return 0
+        return Number.isFinite(value) ? value : ['n', String(value)]
+    }
+    if (typeof value === 'bigint') return ['b', value.toString()]
+    if (value instanceof Date) return ['d', Number.isFinite(value.getTime()) ? value.toISOString() : 'invalid']
+    if (typeof value === 'symbol') return ['s', value.description ?? '']
+    if (typeof value === 'function') return ['f', value.name]
+    if (typeof value !== 'object') return ['x']
+    if (seen.has(value)) return ['cycle']
+    seen.add(value)
+    if (Array.isArray(value)) {
+        const out = value.map((item) => canonicalValue(item, seen))
+        seen.delete(value)
+        return ['a', out]
+    }
+    const entries: [string, unknown][] = []
+    for (const key of Object.keys(value).toSorted()) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Key comes from Object.keys(value) on a non-null object.
+        const child = (value as Record<string, unknown>)[key]
+        if (child === undefined) continue
+        entries.push([key, canonicalValue(child, seen)])
+    }
+    seen.delete(value)
+    return ['o', entries]
+}
+
+function canonicalSignature(value: unknown): string {
+    return JSON.stringify(canonicalValue(value))
+}
+
+function normalizeCreateResult<D, K extends string>(
+    raw: RawCreateResult<K, D extends ContactDefinition ? ContactRecord<D> : D>,
+): NormalizedCreateResult<D, K> {
+    if (raw.replayed) {
+        return {
+            model: raw.model,
+            id: raw.id,
+            accepted: true,
+            replayed: true,
+            revision: null,
+            record: null,
+            output: null,
+            hooks: null,
+        }
+    }
+    return {
+        model: raw.model,
+        id: raw.id,
+        accepted: true,
+        replayed: false,
+        revision: raw.revision,
+        record: raw.output === 'failed' ? null : raw.record,
+        output: raw.output,
+        hooks: raw.hooks,
+    }
+}
+
+type CreateInputData<Fn> = Fn extends (input: infer Arg, ...rest: never[]) => unknown
+    ? Arg extends { data: infer D }
+        ? D
+        : Record<string, unknown>
+    : Record<string, unknown>
+
+type CreateResultFromFn<Fn> = Fn extends (
+    input: never,
+    fetchOptions?: { throw?: false },
+) => Promise<ContactFetchResponse<infer R>>
+    ? R
+    : Fn extends (...args: never[]) => Promise<ContactFetchResponse<infer R>>
+      ? R
+      : RawCreateResult
+
+/** Manages idempotency key lifecycle, identical-retry key reuse, field-edit key rotation, and in-flight deduplication. */
+export function createContactSubmitter<
+    Fn extends (input: { data: never; idempotencyKey: string }) => Promise<ContactFetchResponse<RawCreateResult>>,
+>(
+    createFn: Fn,
+    options?: ContactSubmitterOptions,
+): ContactSubmitter<
+    ExtractResultRecord<CreateResultFromFn<Fn>>,
+    ExtractResultModel<CreateResultFromFn<Fn>>,
+    CreateInputData<Fn>
+>
+export function createContactSubmitter(
+    createFn: (input: { data: never; idempotencyKey: string }) => Promise<ContactFetchResponse<RawCreateResult>>,
+    options?: ContactSubmitterOptions,
+): ContactSubmitter<unknown, string, unknown> {
+    const generateKey = options?.generateKey ?? (() => crypto.randomUUID())
+    type Normalized = NormalizedCreateResult<unknown>
+    let activeKey: string | null = null
+    let activeSignature: string | null = null
+    let inFlight: { signature: string; promise: Promise<ContactFetchResponse<Normalized>>; token: object } | null = null
+    const clearInFlight = (token: object) => {
+        if (inFlight?.token === token) {
+            inFlight = null
+        }
+    }
+
+    return {
+        get pendingKey() {
+            return activeKey
+        },
+        submit(data: unknown) {
+            const signature = canonicalSignature(data)
+            if (inFlight) {
+                if (inFlight.signature === signature) {
+                    return inFlight.promise
+                }
+                return Promise.resolve({
+                    data: null,
+                    error: {
+                        code: 'CONTACT_SUBMISSION_IN_FLIGHT',
+                        status: 409,
+                        message: 'A different submission is already in progress',
+                    },
+                })
+            }
+            if (activeKey === null || activeSignature !== signature) {
+                const candidate = generateKey()
+                if (!keyPattern.test(candidate)) {
+                    throw new Error('Contact submitter idempotencyKey must be 16-128 ASCII [A-Za-z0-9_-] characters')
+                }
+                activeKey = candidate
+                activeSignature = signature
+            }
+            const keyForAttempt = activeKey
+            const attemptToken = {}
+            const pending = (async (): Promise<ContactFetchResponse<Normalized>> => {
+                try {
+                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Public overloads enforce exact TInput compatibility with createFn.
+                    const response = await createFn({ data: data as never, idempotencyKey: keyForAttempt })
+                    if (response.error !== null) {
+                        return { data: null, error: response.error }
+                    }
+                    if (activeKey === keyForAttempt) {
+                        activeKey = null
+                        activeSignature = null
+                    }
+                    const normalized = normalizeCreateResult(response.data)
+                    return { data: normalized, error: null }
+                } catch (error) {
+                    return {
+                        data: null,
+                        error: {
+                            code: 'CONTACT_REQUEST_FAILED',
+                            message: error instanceof Error ? error.message : 'Contact submission failed',
+                        },
+                    }
+                } finally {
+                    clearInFlight(attemptToken)
+                }
+            })()
+            inFlight = { signature, promise: pending, token: attemptToken }
+            return pending
+        },
+        reset() {
+            activeKey = null
+            activeSignature = null
+            inFlight = null
+        },
+    }
+}
+
+export type ContactConflictPolicy<D = ContactDefinition> = {
+    onConflict: 'reload' | 'retry'
+    read: (target: { id: string }) => Promise<
+        ContactFetchResponse<{
+            record: D extends ContactDefinition ? ContactRecord<D> : D
+        }>
+    >
+    retryIf?: ((latest: D extends ContactDefinition ? ContactRecord<D> : D) => boolean | Promise<boolean>) | undefined
+}
+
+export type ContactMutateOutcome<TData, D = ContactDefinition> = {
+    data: TData | null
+    error: ContactError | null
+    conflict: boolean
+    latest: (D extends ContactDefinition ? ContactRecord<D> : D) | null
+}
+
+function isConflictError(error: ContactError): boolean {
+    return error.status === 409 || error.code === 'CONTACT_CONFLICT'
+}
+
+/** Runs an optimistic-locked mutation with optional conflict reload or conditional single retry. */
+export async function mutateContactRecord<TData, D = ContactDefinition>(
+    record: { id: string; revision: number },
+    mutateFn: (target: { id: string; revision: number }) => Promise<ContactFetchResponse<TData>>,
+    conflictPolicy?: ContactConflictPolicy<D>,
+): Promise<ContactMutateOutcome<TData, D>> {
+    const first = await mutateFn({ id: record.id, revision: record.revision })
+    if (first.error === null) {
+        return { data: first.data, error: null, conflict: false, latest: null }
+    }
+    const conflict = isConflictError(first.error)
+    if (!conflict || !conflictPolicy) {
+        return { data: null, error: first.error, conflict, latest: null }
+    }
+    const reloaded = await conflictPolicy.read({ id: record.id })
+    if (reloaded.error !== null) {
+        return { data: null, error: reloaded.error, conflict: true, latest: null }
+    }
+    const latest = reloaded.data.record
+    if (conflictPolicy.onConflict === 'reload') {
+        return { data: null, error: first.error, conflict: true, latest }
+    }
+    const shouldRetry = conflictPolicy.retryIf ? await conflictPolicy.retryIf(latest) : true
+    if (!shouldRetry) {
+        return { data: null, error: first.error, conflict: true, latest }
+    }
+    const latestRevision =
+        latest !== null && typeof latest === 'object' && 'revision' in latest && typeof latest.revision === 'number'
+            ? latest.revision
+            : record.revision
+    const retried = await mutateFn({ id: record.id, revision: latestRevision })
+    if (retried.error === null) {
+        return { data: retried.data, error: null, conflict: false, latest }
+    }
+    return { data: null, error: retried.error, conflict: isConflictError(retried.error), latest }
+}
+
+export type ContactBulkItemInput = {
+    operation: 'update' | 'transition' | 'delete'
+    id: string
+}
+
+export type ContactBulkEntryResult<R> =
+    | {
+          status: 'success'
+          result:
+              | {
+                    id: string
+                    revision: number
+                    record: R | null
+                    output: 'ok' | 'failed'
+                }
+              | {
+                    deleted: true
+                }
+      }
+    | {
+          status: 'failed'
+          id: string
+          error: { code: string; message: string }
+      }
+
+export type ContactBulkApplyResult<R> = {
+    records: R[]
+    failures: { index: number; id: string; code: string; message: string }[]
+    conflictIds: string[]
+}
+
+/** Positionally reconciles an ordered `bulk` response into an immutable copy of `records`. */
+export function applyContactBulkResult<R extends { id: string; revision: number }>(
+    records: readonly R[],
+    items: readonly ContactBulkItemInput[],
+    bulkResult: { results: readonly ContactBulkEntryResult<R>[] },
+): ContactBulkApplyResult<R> {
+    const next = [...records]
+    const failures: { index: number; id: string; code: string; message: string }[] = []
+    const conflictIds: string[] = []
+    const conflictSeen = new Set<string>()
+    const count = Math.min(items.length, bulkResult.results.length)
+    for (let i = 0; i < count; i++) {
+        const item = items[i]!
+        const entry = bulkResult.results[i]!
+        if (entry.status === 'failed') {
+            failures.push({ index: i, id: entry.id, code: entry.error.code, message: entry.error.message })
+            if (entry.error.code === 'CONTACT_CONFLICT' && !conflictSeen.has(entry.id)) {
+                conflictSeen.add(entry.id)
+                conflictIds.push(entry.id)
+            }
+            continue
+        }
+        if (item.operation === 'delete' || 'deleted' in entry.result) {
+            const idx = next.findIndex((row) => row.id === item.id)
+            if (idx !== -1) next.splice(idx, 1)
+            continue
+        }
+        const idx = next.findIndex((row) => row.id === item.id)
+        if (idx === -1) continue
+        if (entry.result.record !== null) {
+            next[idx] = entry.result.record
+        } else {
+            next[idx] = { ...next[idx]!, revision: entry.result.revision }
+        }
+    }
+    for (let i = count; i < bulkResult.results.length; i++) {
+        const entry = bulkResult.results[i]!
+        if (entry.status === 'failed') {
+            failures.push({ index: i, id: entry.id, code: entry.error.code, message: entry.error.message })
+            if (entry.error.code === 'CONTACT_CONFLICT' && !conflictSeen.has(entry.id)) {
+                conflictSeen.add(entry.id)
+                conflictIds.push(entry.id)
+            }
+        }
+    }
+    return { records: next, failures, conflictIds }
+}
+
+type ListFilters<D> = D extends { list: { filters: readonly (infer F extends string)[] } } ? F : string
+type ListOrderBy<D> = D extends { list: { orderBy: readonly (infer O extends string)[] } } ? O | 'id' : string
+type ListSearch<D> = D extends { list: { search: readonly (infer S extends string)[] } } ? S : string
+
+export type ContactFilterMapValue =
+    | string
+    | number
+    | boolean
+    | Date
+    | null
+    | readonly string[]
+    | readonly number[]
+    | undefined
+
+export type ContactFriendlyScopeTerm<F extends string = string> = Omit<ContactScopeTerm, 'field'> & {
+    field: F
+}
+
+export type ContactFriendlyListQuery<D extends ContactDefinition = ContactDefinition> = {
+    cursor?: string | null | undefined
+    limit?: number | undefined
+    filters?:
+        | readonly ContactFriendlyScopeTerm<ListFilters<D>>[]
+        | Partial<Record<ListFilters<D>, ContactFilterMapValue>>
+        | undefined
+    orderBy?: { field: ListOrderBy<D>; direction: 'asc' | 'desc' } | undefined
+    search?: { field: ListSearch<D>; term: string } | undefined
+    count?: boolean | undefined
+}
+
+function isScalarFilterValue(value: unknown): value is string | number | boolean | Date | null {
+    return (
+        typeof value === 'string' ||
+        typeof value === 'number' ||
+        typeof value === 'boolean' ||
+        value instanceof Date ||
+        value === null
+    )
+}
+
+function isFilterArrayValue(value: unknown): value is readonly string[] | readonly number[] {
+    return (
+        Array.isArray(value) &&
+        (value.every((item) => typeof item === 'string') || value.every((item) => typeof item === 'number'))
+    )
+}
+
+/** Normalizes flat filter maps, strips wildcard characters in `search.term`, and omits empty/undefined keys. */
+export function buildContactListQuery<D extends ContactDefinition = ContactDefinition>(
+    query?: ContactFriendlyListQuery<D>,
+): ContactListQuery {
+    if (!query) return {}
+    const out: ContactListQuery = {}
+    if (typeof query.cursor === 'string') {
+        const cursor = query.cursor.trim()
+        if (cursor.length > 0) out.cursor = cursor
+    }
+    if (query.limit !== undefined) {
+        out.limit = query.limit
+    }
+    if (query.filters !== undefined) {
+        const normalizedFilters: ContactScopeTerm[] = []
+        if (Array.isArray(query.filters)) {
+            for (const term of query.filters) {
+                if (term === undefined) continue
+                normalizedFilters.push({
+                    field: term.field,
+                    value: term.value,
+                    ...(term.operator !== undefined ? { operator: term.operator } : {}),
+                })
+            }
+        } else if (typeof query.filters === 'object' && query.filters !== null) {
+            for (const [field, value] of Object.entries(query.filters)) {
+                if (value === undefined) continue
+                if (Array.isArray(value)) {
+                    if (value.length > 0 && isFilterArrayValue(value)) {
+                        normalizedFilters.push({ field, operator: 'in', value })
+                    }
+                } else if (isScalarFilterValue(value)) {
+                    normalizedFilters.push({ field, value })
+                }
+            }
+        }
+        if (normalizedFilters.length > 0) {
+            out.filters = normalizedFilters
+        }
+    }
+    if (query.orderBy !== undefined) {
+        out.orderBy = { field: query.orderBy.field, direction: query.orderBy.direction }
+    }
+    if (query.search !== undefined) {
+        const term = query.search.term.replace(/[%_\\]/gu, '').trim()
+        if (term.length > 0) {
+            out.search = { field: query.search.field, term }
+        }
+    }
+    if (query.count !== undefined) {
+        out.count = query.count
+    }
+    return out
+}

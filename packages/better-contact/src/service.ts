@@ -35,8 +35,9 @@ import type {
 } from './types'
 
 type Actor = { session: ContactSession; headers: Headers }
-type Target = { model: string; id: string; revision?: number }
+type Target = { model: string; id: string; revision?: number | undefined }
 type NamedHook = readonly [string, ContactHook | undefined]
+type ContactLogger = { error: (message: string, ...args: unknown[]) => void }
 
 function isolated<T extends { headers: Headers }>(event: T): T {
     const copy: T = structuredClone({ ...event, headers: null })
@@ -155,7 +156,7 @@ function revision(target: Target, record: StoredRecord) {
 
 function scope(definition: ContactModel, value: unknown): Where[] {
     if (!object(value) || Object.keys(value).length !== 1 || !Array.isArray(value.where) || value.where.length > 20)
-        fail('SCOPE', 'List policy must return a bounded declarative AND scope')
+        fail('SCOPE', 'List policy must return a bounded declarative AND scope', 'FORBIDDEN')
     const fields = recordFields(definition.fields)
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every term is checked below before becoming a DB predicate.
     return (value as ContactScope).where.map((term) => {
@@ -164,12 +165,12 @@ function scope(definition: ContactModel, value: unknown): Where[] {
             Object.keys(term).some((key) => !['field', 'operator', 'value'].includes(key)) ||
             !Object.hasOwn(fields, term.field)
         )
-            fail('SCOPE', 'Unsupported list scope')
+            fail('SCOPE', 'Unsupported list scope', 'FORBIDDEN')
         const field = fields[term.field]!
         if (field.transform || !scalarTypes.has(String(field.type)))
-            fail('SCOPE', 'Scope requires an untransformed scalar column')
+            fail('SCOPE', 'Scope requires an untransformed scalar column', 'FORBIDDEN')
         const operator = term.operator ?? 'eq'
-        if (!filterOperators.has(operator)) fail('SCOPE', 'Unsupported list scope operator')
+        if (!filterOperators.has(operator)) fail('SCOPE', 'Unsupported list scope operator', 'FORBIDDEN')
         if (operator === 'in') {
             if (
                 !Array.isArray(term.value) ||
@@ -177,13 +178,34 @@ function scope(definition: ContactModel, value: unknown): Where[] {
                 term.value.length > 100 ||
                 !term.value.every((item) => storageValue(field, item))
             )
-                fail('SCOPE', 'Invalid list scope values')
-        } else if (!storageValue({ ...field, required: false }, term.value)) fail('SCOPE', 'Invalid list scope value')
-        return { field: term.field, operator, value: term.value, connector: 'AND' }
+                fail('SCOPE', 'Invalid list scope values', 'FORBIDDEN')
+            return {
+                field: term.field,
+                operator,
+                value:
+                    field.type === 'number'
+                        ? term.value.map((item) => Number(item))
+                        : term.value.map((item) => String(item)),
+                connector: 'AND',
+            }
+        }
+        const scalar = term.value
+        if (
+            (typeof scalar !== 'string' &&
+                typeof scalar !== 'number' &&
+                typeof scalar !== 'boolean' &&
+                !(scalar instanceof Date) &&
+                scalar !== null) ||
+            !storageValue({ ...field, required: false }, scalar)
+        )
+            fail('SCOPE', 'Invalid list scope value', 'FORBIDDEN')
+        return { field: term.field, operator, value: scalar, connector: 'AND' }
     })
 }
 
 export function createService<M extends ContactModels>(options: ContactOptions<M>) {
+    if (options.rateLimitScope !== undefined && typeof options.rateLimitScope !== 'function')
+        throw new Error('Unsupported contact rateLimitScope configuration')
     for (const definition of Object.values(options.models)) validateList(definition)
     const maxBytes = options.limits?.maxBytes ?? 16_384
     const maxPage = options.limits?.maxPage ?? 100
@@ -211,7 +233,11 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         if (!Object.hasOwn(options.models, name)) fail('MODEL', 'Unknown contact model')
         return options.models[name]!
     }
-    async function after(hooks: NamedHook[], event: ContactHookContext): Promise<ContactHookResult> {
+    async function after(
+        hooks: NamedHook[],
+        event: ContactHookContext,
+        logger?: ContactLogger,
+    ): Promise<ContactHookResult> {
         let ran = 0
         const failed: string[] = []
         for (const [name, hook] of hooks) {
@@ -222,15 +248,31 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                 if (typeof outcome === 'boolean') throw new Error('Unexpected hook result')
             } catch (error) {
                 failed.push(name)
+                const id = event.record?.id ?? event.previous?.id ?? null
+                logger?.error('better-contact after hook failed', {
+                    model: event.model,
+                    operation: event.operation,
+                    id,
+                    hook: name,
+                    error,
+                })
                 try {
                     await options.onHookError?.({
                         model: event.model,
-                        id: event.record?.id ?? event.previous?.id ?? null,
+                        operation: event.operation,
+                        id,
                         hook: name,
                         error,
                     })
-                } catch {
+                } catch (observerError) {
                     /* Observability failures do not change the persisted result. */
+                    logger?.error('better-contact onHookError failed', {
+                        model: event.model,
+                        operation: event.operation,
+                        id,
+                        hook: name,
+                        error: observerError,
+                    })
                 }
             }
         }
@@ -242,8 +284,15 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
     async function create(
         adapter: ContactAdapter,
         actor: Actor,
-        body: { model: string; data: unknown; idempotencyKey?: string; userId?: string | null; state?: string },
+        body: {
+            model: string
+            data: unknown
+            idempotencyKey?: string | undefined
+            userId?: string | null | undefined
+            state?: string | undefined
+        },
         managed = false,
+        logger?: ContactLogger,
     ) {
         const definition = model(body.model)
         const defaultState = Object.entries(definition.states).find(([, value]) => value.default === true)![0]
@@ -261,14 +310,36 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             }
         } else {
             const key = keyed ? validateIdempotencyKey(body.idempotencyKey) : null
-            const scopeValue = !actor.session ? await resolveAnonymousScope(definition, actor, body.model) : null
-            const validScope =
-                typeof scopeValue === 'string' && scopeValue.length > 0 && scopeValue.length <= 512 ? scopeValue : null
+            const idempotencyScopeResolver =
+                keyed && definition.idempotency ? definition.idempotency.anonymousScope : undefined
+            const anonymousIdempotencyScope = !actor.session
+                ? await resolveAnonymousScope(definition, actor, body.model)
+                : null
+            const validIdempotencyScope =
+                typeof anonymousIdempotencyScope === 'string' &&
+                anonymousIdempotencyScope.length > 0 &&
+                anonymousIdempotencyScope.length <= 512
+                    ? anonymousIdempotencyScope
+                    : null
+            let validRateScope: string | null = null
+            if (!actor.session) {
+                const rateResolver = definition.rateLimitScope ?? idempotencyScopeResolver ?? options.rateLimitScope
+                const rateScopeValue =
+                    rateResolver === undefined
+                        ? null
+                        : rateResolver === idempotencyScopeResolver
+                          ? anonymousIdempotencyScope
+                          : await rateResolver({ model: body.model, headers: new Headers(actor.headers) })
+                validRateScope =
+                    typeof rateScopeValue === 'string' && rateScopeValue.length > 0 && rateScopeValue.length <= 512
+                        ? rateScopeValue
+                        : null
+            }
             checkRateLimit(
-                `${body.model}:${actor.session ? `user:${actor.session.user.id}` : validScope ? `anonymous:${validScope}` : 'anonymous'}`,
+                `${body.model}:${actor.session ? `user:${actor.session.user.id}` : validRateScope ? `anonymous:${validRateScope}` : 'anonymous'}`,
                 now,
             )
-            token = key ? await submissionToken(actor, body.model, key, validScope) : null
+            token = key ? await submissionToken(actor, body.model, key, validIdempotencyScope) : null
         }
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
         const defaults = { keys: [] as string[], replay: !!existing }
@@ -290,7 +361,6 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             : null
         const event = context(actor, body.model, 'create', null, existing ? submitted : data, state)
         await authorize(definition, event, managed)
-        if (!managed) await options.guard?.(isolated(event))
         async function replay(record: StoredRecord, recheckAuth = false) {
             // Recheck policy after races too. A receipt never grants read/list access or returns row contents.
             if (recheckAuth) await authorize(definition, { ...event, changes: submitted }, managed)
@@ -316,6 +386,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             return { model: body.model, id: record.id, accepted: true as const, replayed: true as const }
         }
         if (existing) return replay(existing)
+        if (!managed) await options.guard?.(isolated(event))
         for (const [key, field] of Object.entries(definition.fields)) {
             if (!field.resolve) continue
             if (managed && object(body.data) && Object.hasOwn(body.data, key) && body.data[key] !== undefined) continue
@@ -378,6 +449,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                 ['afterEnter', entering?.afterEnter],
             ],
             { ...event, changes: data, record, previous: null },
+            logger,
         )
         return {
             ...(await result(body.model, definition, record, hooks)),
@@ -385,14 +457,14 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             replayed: false as const,
         }
     }
-    async function read(adapter: ContactAdapter, actor: Actor, body: Target) {
+    async function read(adapter: ContactAdapter, actor: Actor, body: Target, logger?: ContactLogger) {
         const definition = model(body.model)
         const record = await find(adapter, body)
         const event = { ...context(actor, body.model, 'read', record), previous: null }
         await authorize(definition, event)
         await before([['read.before', definition.hooks?.read?.before]], event)
         const output = await present(definition.fields, record)
-        const hooks = await after([['read.after', definition.hooks?.read?.after]], event)
+        const hooks = await after([['read.after', definition.hooks?.read?.after]], event, logger)
         return { model: body.model, record: output, hooks }
     }
     async function list(
@@ -400,6 +472,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         actor: Actor,
         body: { model: string } & ContactListQuery,
         serial = false,
+        logger?: ContactLogger,
     ) {
         const definition = model(body.model)
         const policy = definition.access?.list
@@ -417,15 +490,16 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         const where = scope(definition, allowed)
         await before([['list.before', definition.hooks?.list?.before]], event)
         const page = await listRecords(adapter, definition, body.model, body, where, maxPage, serial)
-        const hooks = await after([['list.after', definition.hooks?.list?.after]], event)
+        const hooks = await after([['list.after', definition.hooks?.list?.after]], event, logger)
         return { ...page, hooks }
     }
     async function mutate(
         adapter: ContactAdapter,
         actor: Actor,
         operation: 'update' | 'transition' | 'delete',
-        body: Target & { data?: unknown; state?: string },
+        body: Target & { data?: unknown; state?: string | undefined },
         managed = false,
+        logger?: ContactLogger,
     ) {
         const definition = model(body.model)
         if (operation === 'transition' && (!body.state || !Object.hasOwn(definition.states, body.state)))
@@ -450,11 +524,15 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             if (!deleted) fail('CONFLICT', 'Contact revision changed; reload before retrying', 'CONFLICT')
             return {
                 deleted: true as const,
-                hooks: await after([['delete.after', definition.hooks?.delete?.after]], {
-                    ...event,
-                    record: null,
-                    previous: deleted,
-                }),
+                hooks: await after(
+                    [['delete.after', definition.hooks?.delete?.after]],
+                    {
+                        ...event,
+                        record: null,
+                        previous: deleted,
+                    },
+                    logger,
+                ),
             }
         }
         const leaving = definition.states[record.state]?.hooks
@@ -483,7 +561,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                       ['transition.after', definition.hooks?.transition?.after],
                   ]
                 : [['update.after', definition.hooks?.update?.after]]
-        const hooks = await after(afterHooks, { ...event, record: saved, previous })
+        const hooks = await after(afterHooks, { ...event, record: saved, previous }, logger)
         return result(body.model, definition, saved, hooks)
     }
     return { create, read, list, mutate, maxBulk }

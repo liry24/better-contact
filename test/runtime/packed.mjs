@@ -82,8 +82,9 @@ try {
 import Database from 'better-sqlite3'
 import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
-import { contact } from 'better-contact'
-import { contactClient } from 'better-contact/client'
+import { contact, publicForm, hmacAnonymousScope, contactDateHeader } from 'better-contact'
+import { contactClient, contactDateHeader as clientDateHeader, buildContactListQuery } from 'better-contact/client'
+import { contactQueryClient } from 'better-contact/client/query'
 import { createAuthClient } from 'better-auth/client'
 import * as z from 'zod'
 import * as v from 'valibot'
@@ -135,9 +136,19 @@ assert.ok(dateHeaderValue)
 assert.deepEqual(JSON.parse(dateHeaderValue),{v:1,paths:[['records','*','createdAt'],['records','*','updatedAt'],['records','*','happenedAt']]})
 assert.equal((await response.json()).records.length,2)
 assert.equal((await auth.handler(new Request('http://localhost:3000/api/auth/contact/maintain',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}))).status,404)
+assert.equal(contactDateHeader, 'x-better-contact-date-paths')
+assert.equal(clientDateHeader, contactDateHeader)
+assert.equal(typeof publicForm, 'function')
+assert.equal(typeof hmacAnonymousScope, 'function')
+assert.deepEqual(buildContactListQuery({ filters: { state: 'received' }, search: { field: 'label', term: ' %a_ ' } }), { filters: [{ field: 'state', value: 'received' }], search: { field: 'label', term: 'a' } })
 assert.equal(contactClient().id,'contact')
+assert.equal(contactQueryClient().id,'contact-query')
 const resolveFetch = (input,init) => input instanceof Request ? auth.handler(input) : auth.handler(new Request(String(input).startsWith('http') ? input : new URL(String(input), 'http://localhost:3000'), init))
-const client = createAuthClient({plugins:[contactClient()],fetchOptions:{customFetchImpl:resolveFetch}})
+const client = createAuthClient({plugins:[contactClient(), contactQueryClient()],fetchOptions:{customFetchImpl:resolveFetch}})
+const qView = client.contactQuery.createListQuery('feedback', { limit: 1 }, { auth: 'optional' })
+await qView.refetch()
+assert.equal(qView.list.get().data.records.length, 1)
+qView.dispose()
 for (const listed of [await client.contact.feedback.list({limit:1}), await client.contact.list({model:'feedback',limit:1})]) {
   assert.equal(listed.data.records.length,1)
   assert.equal(listed.data.hasMore,true)

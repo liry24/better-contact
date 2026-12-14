@@ -27,13 +27,22 @@ function decodeBase64Url(encoded: string): string {
 }
 
 export function compareUtf8(a: string, b: string): number {
-    const left = encoder.encode(a)
-    const right = encoder.encode(b)
-    const len = Math.min(left.length, right.length)
-    for (let i = 0; i < len; i++) {
-        if (left[i] !== right[i]) return left[i]! - right[i]!
+    const minLen = Math.min(a.length, b.length)
+    for (let i = 0; i < minLen; i++) {
+        const ca = a.charCodeAt(i)
+        const cb = b.charCodeAt(i)
+        if (ca >= 0xd800 || cb >= 0xd800) {
+            const left = encoder.encode(a)
+            const right = encoder.encode(b)
+            const len = Math.min(left.length, right.length)
+            for (let j = 0; j < len; j++) {
+                if (left[j] !== right[j]) return left[j]! - right[j]!
+            }
+            return left.length - right.length
+        }
+        if (ca !== cb) return ca - cb
     }
-    return left.length - right.length
+    return a.length - b.length
 }
 
 export function compareId(a: string, b: string, serial: boolean): number {
@@ -129,7 +138,9 @@ export async function listRecords(
                       )
                           fail('QUERY', 'Invalid contact filter values')
                       for (const item of term.value) queryValue(field, item)
-                      return term.value
+                      return field.type === 'number'
+                          ? term.value.map((item) => Number(item))
+                          : term.value.map((item) => String(item))
                   })()
                 : queryValue(field, term.value)
         where.push({ field: term.field, operator, value, connector: 'AND' })

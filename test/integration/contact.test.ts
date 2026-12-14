@@ -7,13 +7,22 @@ import * as v from 'valibot'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contact } from '../../packages/better-contact/src/index'
+import {
+    composeGuards,
+    contact,
+    hmacAnonymousScope,
+    publicForm,
+    ticketWorkflow,
+    turnstileGuard,
+    userInquiry,
+} from '../../packages/better-contact/src/index'
 import type {
     ContactAccessContext,
     ContactCreateChanges,
     ContactHookContext,
     ContactModel,
     ContactModels,
+    ContactOperation,
     ContactResolveContext,
     ContactSession,
 } from '../../packages/better-contact/src/index'
@@ -1321,4 +1330,475 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
         headers: modLogin.headers,
         body: { model: 'feature_request', id: feature.id, revision: feature.record.revision, state: 'planned' },
     })
+})
+
+const largeDateMap = () =>
+    Object.fromEntries(Array.from({ length: 350 }, (_, index) => [`d${index}`, new Date('2026-01-01T00:00:00.000Z')]))
+
+it('bypasses contactResponse on direct auth.api calls while returning 500 CONTACT_OUTPUT on HTTP reads and 403 on CONTACT_SCOPE', async () => {
+    let invalidScope = false
+    const app = await setup({
+        models: {
+            large: {
+                idempotency: false as const,
+                fields: {
+                    label: {
+                        type: 'string',
+                        validator: { output: z.string().transform(() => largeDateMap()) },
+                    },
+                },
+                states: { received: { default: true } },
+                access: {
+                    create: allow,
+                    read: allow,
+                    list: () =>
+                        invalidScope
+                            ? ({ where: [{ field: 'label', value: 'x', connector: 'OR' }] } as any)
+                            : { where: [] },
+                    update: allow,
+                },
+            },
+        },
+    })
+    cleanups.push(app.close)
+
+    // Direct auth.api calls bypass the 8 KiB HTTP transport header limit and retain Date instances.
+    const directCreate = await app.auth.api.createContact({ body: { model: 'large', data: { label: 'one' } } })
+    expect(directCreate.output).toBe('ok')
+    expect(directCreate.record).not.toBeNull()
+    expect((directCreate.record!.label as Record<string, Date>).d0).toBeInstanceOf(Date)
+
+    const directRead = await app.auth.api.readContact({ body: { model: 'large', id: directCreate.id } })
+    expect((directRead.record.label as Record<string, Date>).d349).toBeInstanceOf(Date)
+
+    const directList = await app.auth.api.listContacts({ body: { model: 'large' } })
+    expect((directList.records[0]!.label as Record<string, Date>).d0).toBeInstanceOf(Date)
+
+    const directUpdate = await app.auth.api.updateContact({
+        body: { model: 'large', id: directCreate.id, revision: 0, data: { label: 'two' } },
+    })
+    expect(directUpdate.output).toBe('ok')
+    expect((directUpdate.record!.label as Record<string, Date>).d0).toBeInstanceOf(Date)
+
+    const directBulk = await app.auth.api.bulkContacts({
+        body: {
+            items: [
+                { operation: 'update', model: 'large', id: directCreate.id, revision: 1, data: { label: 'three' } },
+            ],
+        },
+    })
+    expect(directBulk.results[0]).toMatchObject({ status: 'success', result: { output: 'ok' } })
+
+    // HTTP requests keep contactResponse: read/list return 500 CONTACT_OUTPUT, mutations degrade record to null.
+    const httpRead = await app.request('large/read', { id: directCreate.id })
+    expect(httpRead.status).toBe(500)
+    expect(await httpRead.json()).toMatchObject({ code: 'CONTACT_OUTPUT' })
+
+    const httpList = await app.request('large/list', {})
+    expect(httpList.status).toBe(500)
+    expect(await httpList.json()).toMatchObject({ code: 'CONTACT_OUTPUT' })
+
+    const httpCreate = await app.request('large/create', { data: { label: 'http-one' } })
+    expect(httpCreate.status).toBe(200)
+    expect(await httpCreate.json()).toMatchObject({ output: 'failed', record: null, accepted: true })
+
+    // CONTACT_SCOPE fails with 403 FORBIDDEN over both HTTP and direct API.
+    invalidScope = true
+    await expect(app.auth.api.listContacts({ body: { model: 'large' } })).rejects.toMatchObject({
+        statusCode: 403,
+        body: { code: 'CONTACT_SCOPE' },
+    })
+    const httpInvalidScope = await app.request('large/list', {})
+    expect(httpInvalidScope.status).toBe(403)
+    expect(await httpInvalidScope.json()).toMatchObject({ code: 'CONTACT_SCOPE' })
+})
+
+it('logs after-hook failures via context logger and delivers operation in onHookError even when observer throws', async () => {
+    const database = new DatabaseSync(':memory:')
+    cleanups.push(() => {
+        if (database.isOpen) database.close()
+    })
+    const loggedErrors: { message: string; payload: unknown }[] = []
+    const observedHooks: { model: string; operation: ContactOperation; hook: string; id: string | null }[] = []
+    let throwObserver = false
+
+    const auth = betterAuth({
+        database,
+        baseURL: 'http://localhost:3000',
+        secret: 'hook-logger-test-secret-at-least-thirty-two-characters',
+        logger: {
+            level: 'error',
+            log(level, message, ...args) {
+                if (level === 'error') loggedErrors.push({ message, payload: args[0] })
+            },
+        },
+        plugins: [
+            contact({
+                onHookError: ({ model, operation, hook, id }) => {
+                    observedHooks.push({ model, operation, hook, id })
+                    if (throwObserver) throw new Error('observer crashed')
+                },
+                models: {
+                    feedback: {
+                        idempotency: false,
+                        fields: { message: { type: 'string' } },
+                        states: { open: { default: true }, closed: {} },
+                        access: { create: allow, transition: allow, delete: allow },
+                        hooks: {
+                            create: {
+                                after: () => {
+                                    throw new Error('create-after-boom')
+                                },
+                            },
+                            transition: {
+                                after: () => {
+                                    return false as unknown as void
+                                },
+                            },
+                            delete: {
+                                after: () => {
+                                    throw new Error('delete-after-boom')
+                                },
+                            },
+                        },
+                    },
+                },
+            }),
+        ],
+    })
+    await (await getMigrations(auth.options)).runMigrations()
+
+    const created = await auth.api.createContact({ body: { model: 'feedback', data: { message: 'hello' } } })
+    expect(created.hooks).toEqual({ status: 'failed', failed: ['create.after'] })
+
+    await auth.api.transitionContact({
+        body: { model: 'feedback', id: created.id, revision: 0, state: 'closed' },
+    })
+
+    throwObserver = true
+    const deleted = await auth.api.deleteContact({
+        body: { model: 'feedback', id: created.id, revision: 1 },
+    })
+    expect(deleted.hooks).toEqual({ status: 'failed', failed: ['delete.after'] })
+
+    expect(observedHooks).toEqual([
+        { model: 'feedback', operation: 'create', hook: 'create.after', id: created.id },
+        { model: 'feedback', operation: 'transition', hook: 'transition.after', id: created.id },
+        { model: 'feedback', operation: 'delete', hook: 'delete.after', id: created.id },
+    ])
+    expect(loggedErrors.map((entry) => entry.message)).toEqual([
+        'better-contact after hook failed',
+        'better-contact after hook failed',
+        'better-contact after hook failed',
+        'better-contact onHookError failed',
+    ])
+})
+
+it('separates rateLimitScope across top-level, defaults, and models without disturbing idempotency.anonymousScope', async () => {
+    expect(() =>
+        contact({
+            rateLimitScope: 'bad' as never,
+            models: { feedback: { fields: { text: { type: 'string' } }, states: { open: { default: true } } } },
+        }),
+    ).toThrow(/rateLimitScope/u)
+
+    expect(() =>
+        contact({
+            defaults: { rateLimitScope: 'bad' as never },
+            models: { feedback: { fields: { text: { type: 'string' } }, states: { open: { default: true } } } },
+        }),
+    ).toThrow(/rateLimitScope/u)
+
+    expect(() =>
+        contact({
+            models: {
+                feedback: {
+                    rateLimitScope: 'bad' as never,
+                    fields: { text: { type: 'string' } },
+                    states: { open: { default: true } },
+                },
+            },
+        }),
+    ).toThrow(/rateLimitScope/u)
+
+    let idempotencyScopeCalls = 0
+    const app = await setup({
+        limits: { createsPerMinute: 1 },
+        rateLimitScope: ({ headers }) => headers.get('x-top-ip'),
+        defaults: {
+            rateLimitScope: ({ headers }) => headers.get('x-default-ip'),
+        },
+        models: {
+            inherited: {
+                idempotency: false,
+                fields: { text: { type: 'string' } },
+                states: { open: { default: true } },
+                access: { create: allow },
+            },
+            split_scopes: {
+                idempotency: {
+                    anonymousScope: ({ headers }) => {
+                        idempotencyScopeCalls += 1
+                        return headers.get('x-visitor-token')
+                    },
+                },
+                rateLimitScope: ({ headers }) => headers.get('x-rate-ip'),
+                fields: { text: { type: 'string' } },
+                states: { open: { default: true } },
+                access: { create: allow },
+            },
+            top_fallback: {
+                idempotency: false,
+                rateLimitScope: undefined,
+                fields: { text: { type: 'string' } },
+                states: { open: { default: true } },
+                access: { create: allow },
+            },
+        },
+    })
+    cleanups.push(app.close)
+
+    // Unkeyed model uses defaults.rateLimitScope per actor.
+    await app.auth.api.createContact({
+        headers: new Headers({ 'x-default-ip': 'ip-1' }),
+        body: { model: 'inherited', data: { text: 'a' } },
+    })
+    await expect(
+        app.auth.api.createContact({
+            headers: new Headers({ 'x-default-ip': 'ip-1' }),
+            body: { model: 'inherited', data: { text: 'b' } },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    await app.auth.api.createContact({
+        headers: new Headers({ 'x-default-ip': 'ip-2' }),
+        body: { model: 'inherited', data: { text: 'c' } },
+    })
+
+    // Per-model rateLimitScope overrides defaults/idempotency for rate limiting while keeping idempotency scoped by anonymousScope.
+    const sameVisitorNewIp = new Headers({ 'x-visitor-token': 'visitor-1', 'x-rate-ip': '198.51.100.1' })
+    const key1 = 'split-scope-key-0001'
+    const first = await app.auth.api.createContact({
+        headers: sameVisitorNewIp,
+        body: { model: 'split_scopes', data: { text: 'hello' }, idempotencyKey: key1 },
+    })
+    expect(idempotencyScopeCalls).toBe(1)
+
+    // Same x-rate-ip with a different key hits rate limit even for a different visitor token.
+    await expect(
+        app.auth.api.createContact({
+            headers: new Headers({ 'x-visitor-token': 'visitor-2', 'x-rate-ip': '198.51.100.1' }),
+            body: { model: 'split_scopes', data: { text: 'other' }, idempotencyKey: 'split-scope-key-0002' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+
+    // Different x-rate-ip with same visitor token replays idempotency key!
+    const replay = await app.auth.api.createContact({
+        headers: new Headers({ 'x-visitor-token': 'visitor-1', 'x-rate-ip': '198.51.100.2' }),
+        body: { model: 'split_scopes', data: { text: 'hello' }, idempotencyKey: key1 },
+    })
+    expect(replay).toEqual({ model: 'split_scopes', id: first.id, accepted: true, replayed: true })
+
+    // top_fallback inherits defaults.rateLimitScope (merged in mergeModelDefaults), falling back cleanly when null.
+    await app.auth.api.createContact({
+        headers: new Headers({ 'x-default-ip': 'ip-9' }),
+        body: { model: 'top_fallback', data: { text: 'ok' } },
+    })
+})
+
+it('skips single-use guard on idempotency replay and runs Turnstile guard + presets end to end', async () => {
+    const usedTokens = new Set<string>()
+    let guardCalls = 0
+    const singleUseTurnstile = turnstileGuard({
+        secret: 'turnstile-test-secret',
+        skipAuthenticated: true,
+        fetch: async (_url, init) => {
+            const params = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams()
+            const token = params.get('response') ?? ''
+            if (!token || usedTokens.has(token)) {
+                return Response.json({ success: false })
+            }
+            usedTokens.add(token)
+            return Response.json({ success: true })
+        },
+    })
+
+    const database = new DatabaseSync(':memory:')
+    cleanups.push(() => {
+        if (database.isOpen) database.close()
+    })
+    database.exec('PRAGMA foreign_keys = ON;')
+    const fixtures = testUtils()
+    const auth = betterAuth({
+        database,
+        baseURL: 'http://localhost:3000',
+        secret: 'presets-integration-secret-at-least-thirty-two-chars',
+        user: {
+            additionalFields: {
+                role: { type: 'string', required: false, defaultValue: 'member' },
+            },
+        },
+        plugins: [
+            contact({
+                guard: composeGuards(() => {
+                    guardCalls++
+                }, singleUseTurnstile),
+                models: {
+                    lead: publicForm({
+                        fields: { email: { type: 'string', validate: z.email() } },
+                        anonymousScope: hmacAnonymousScope({
+                            secret: 'hmac-secret-at-least-sixteen-bytes',
+                            ipHeader: 'x-forwarded-for',
+                        }),
+                    }),
+                    inquiry: userInquiry({
+                        fields: { subject: { type: 'string' }, body: { type: 'string' } },
+                        staffRoles: ['support'],
+                        editableInStates: ['open'],
+                    }),
+                    ticket: ticketWorkflow({
+                        staffRoles: ['support'],
+                        adminRoles: ['admin'],
+                        transitions: {
+                            open: ['in_progress', 'closed'],
+                            in_progress: ['resolved', 'closed'],
+                            resolved: ['closed'],
+                        },
+                        fields: {
+                            title: { type: 'string' },
+                            priority: { type: 'number', defaultValue: 1 },
+                        },
+                        list: {
+                            filters: ['state', 'priority'],
+                            orderBy: ['createdAt', 'priority'],
+                            search: ['title'],
+                            count: true,
+                        },
+                    }),
+                },
+            }),
+            {
+                ...fixtures,
+                init: (context: Parameters<typeof fixtures.init>[0]) => {
+                    const initialized = fixtures.init(context)
+                    return { ...initialized, options: initialized.options ?? {} }
+                },
+            },
+        ],
+        logger: { disabled: true },
+    })
+    await (await getMigrations(auth.options)).runMigrations()
+
+    // 1. publicForm + single-use Turnstile guard + idempotency replay without re-invoking guard.
+    const leadKey = 'lead-idempotency-key-0001'
+    const leadHeaders = new Headers({
+        'x-forwarded-for': '203.0.113.5, 10.0.0.1',
+        'x-turnstile-token': 'one-time-token-1',
+    })
+    const createdLead = await auth.api.createContact({
+        headers: leadHeaders,
+        body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: leadKey },
+    })
+    expect(createdLead.replayed).toBe(false)
+    expect(guardCalls).toBe(1)
+
+    // Retry with same single-use Turnstile token (already spent) succeeds as replay without running guard!
+    const replayedLead = await auth.api.createContact({
+        headers: leadHeaders,
+        body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: leadKey },
+    })
+    expect(replayedLead).toEqual({ model: 'lead', id: createdLead.id, accepted: true, replayed: true })
+    expect(guardCalls).toBe(1)
+
+    // Mismatched payload on same key fails 409 CONFLICT without running guard.
+    await expect(
+        auth.api.createContact({
+            headers: leadHeaders,
+            body: { model: 'lead', data: { email: 'bob@example.com' }, idempotencyKey: leadKey },
+        }),
+    ).rejects.toMatchObject({ statusCode: 409, body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+    expect(guardCalls).toBe(1)
+
+    // New key with already-spent Turnstile token fails 403 CONTACT_TURNSTILE.
+    await expect(
+        auth.api.createContact({
+            headers: leadHeaders,
+            body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: 'lead-idempotency-key-0002' },
+        }),
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    expect(guardCalls).toBe(2)
+
+    // 2. Setup users with roles for userInquiry and ticketWorkflow tests.
+    const { test } = await auth.$context
+    const alice = await test.saveUser(test.createUser({ name: 'Alice', email: 'alice@test.com', role: 'member' }))
+    const bob = await test.saveUser(test.createUser({ name: 'Bob', email: 'bob@test.com', role: 'member' }))
+    const support = await test.saveUser(test.createUser({ name: 'Sup', email: 'sup@test.com', role: 'support' }))
+    const admin = await test.saveUser(test.createUser({ name: 'Adm', email: 'adm@test.com', role: 'admin' }))
+
+    const aliceHeaders = (await test.login({ userId: alice.id })).headers
+    const bobHeaders = (await test.login({ userId: bob.id })).headers
+    const supportHeaders = (await test.login({ userId: support.id })).headers
+    const adminHeaders = (await test.login({ userId: admin.id })).headers
+
+    // userInquiry: owner can create, read, list own, update only while open; staff can read/transition/list all.
+    const inq = await auth.api.createContact({
+        headers: aliceHeaders,
+        body: { model: 'inquiry', data: { subject: 'Help', body: 'Initial' }, idempotencyKey: 'inq-key-0000000001' },
+    })
+    await expect(
+        auth.api.readContact({ headers: bobHeaders, body: { model: 'inquiry', id: inq.id } }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+
+    const updatedOpen = await auth.api.updateContact({
+        headers: aliceHeaders,
+        body: { model: 'inquiry', id: inq.id, revision: 0, data: { body: 'Edited while open' } },
+    })
+    expect(updatedOpen).toMatchObject({ model: 'inquiry', record: { body: 'Edited while open' } })
+
+    await auth.api.transitionContact({
+        headers: supportHeaders,
+        body: { model: 'inquiry', id: inq.id, revision: 1, state: 'answered' },
+    })
+    await expect(
+        auth.api.updateContact({
+            headers: aliceHeaders,
+            body: { model: 'inquiry', id: inq.id, revision: 2, data: { body: 'Too late' } },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+
+    // ticketWorkflow: owner creates/reads/lists own, cannot update/transition; staff obeys transitionMap; only admin deletes.
+    const tkt = await auth.api.createContact({
+        headers: aliceHeaders,
+        body: { model: 'ticket', data: { title: 'Bug' }, idempotencyKey: 'tkt-key-0000000001' },
+    })
+    await expect(
+        auth.api.transitionContact({
+            headers: aliceHeaders,
+            body: { model: 'ticket', id: tkt.id, revision: 0, state: 'in_progress' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+
+    // Staff cannot jump open -> resolved directly or no-op open -> open.
+    await expect(
+        auth.api.transitionContact({
+            headers: supportHeaders,
+            body: { model: 'ticket', id: tkt.id, revision: 0, state: 'resolved' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    await expect(
+        auth.api.transitionContact({
+            headers: supportHeaders,
+            body: { model: 'ticket', id: tkt.id, revision: 0, state: 'open' },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+
+    await auth.api.transitionContact({
+        headers: supportHeaders,
+        body: { model: 'ticket', id: tkt.id, revision: 0, state: 'in_progress' },
+    })
+    await expect(
+        auth.api.deleteContact({ headers: supportHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    await expect(
+        auth.api.deleteContact({ headers: adminHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
+    ).resolves.toMatchObject({ deleted: true })
 })

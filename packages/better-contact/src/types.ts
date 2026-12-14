@@ -45,10 +45,14 @@ export type StoredRecord = {
     createdAt: Date
     updatedAt: Date
 } & Record<string, unknown>
+export type ContactAnonymousScopeResolver<K extends string = string> = (context: {
+    model: K
+    headers: Headers
+}) => string | null | Promise<string | null>
 export type ContactScopeTerm = {
     field: string
-    operator?: 'eq' | 'ne' | 'in' | 'lt' | 'lte' | 'gt' | 'gte'
-    value: string | number | boolean | Date | null | string[] | number[]
+    operator?: 'eq' | 'ne' | 'in' | 'lt' | 'lte' | 'gt' | 'gte' | undefined
+    value: string | number | boolean | Date | null | readonly string[] | readonly number[]
 }
 export type ContactScope = { where: readonly ContactScopeTerm[] }
 export type ContactAccessContext = {
@@ -73,81 +77,121 @@ export type ContactResolveContext<K extends string = string, D extends ContactDe
     targetState: D extends ContactDefinition ? keyof D['states'] & string : string
 }
 export type ContactField = DBFieldAttribute & {
-    validate?: StandardSchemaV1
-    resolve?: (context: ContactResolveContext) => DBPrimitive | Promise<DBPrimitive>
+    validate?: StandardSchemaV1 | undefined
+    resolve?: ((context: ContactResolveContext) => DBPrimitive | Promise<DBPrimitive>) | undefined
 }
 export type ContactFields = Record<string, ContactField>
 export type ContactModel = {
     fields: ContactFields
-    schema?: {
-        modelName?: string
-        fields?: Partial<
-            Record<'state' | 'revision' | 'createdAt' | 'updatedAt', Pick<DBFieldAttribute, 'fieldName'>>
-        > & {
-            userId?: Pick<DBFieldAttribute, 'fieldName' | 'references'>
-        }
-    }
-    list?: {
-        filters?: readonly string[]
-        orderBy?: readonly string[]
-        search?: readonly string[]
-        count?: boolean
-    }
-    validate?: StandardSchemaV1
+    schema?:
+        | {
+              modelName?: string | undefined
+              fields?:
+                  | (Partial<
+                        Record<'state' | 'revision' | 'createdAt' | 'updatedAt', Pick<DBFieldAttribute, 'fieldName'>>
+                    > & {
+                        userId?: Pick<DBFieldAttribute, 'fieldName' | 'references'> | undefined
+                    })
+                  | undefined
+          }
+        | undefined
+    list?:
+        | {
+              filters?: readonly string[] | undefined
+              orderBy?: readonly string[] | undefined
+              search?: readonly string[] | undefined
+              count?: boolean | undefined
+          }
+        | undefined
+    validate?: StandardSchemaV1 | undefined
     idempotency?:
         | false
         | {
               /** Optional additional restriction on receipt-only replay; receives the current record. */
-              replay?: ContactPolicy
+              replay?: ContactPolicy | undefined
               /** Resolve a verified anonymous identity, never a raw client-selected scope. */
-              anonymousScope?: (
-                  context: Pick<ContactAccessContext, 'model' | 'headers'>,
-              ) => string | null | Promise<string | null>
+              anonymousScope?: ContactAnonymousScopeResolver | undefined
           }
+        | undefined
+    /** Optional anonymous scope resolver dedicated to rate-limit bucketing (overrides idempotency.anonymousScope for rate limiting). */
+    rateLimitScope?: ContactAnonymousScopeResolver | undefined
     states: Record<
         string,
         {
-            default?: boolean
-            hooks?: {
-                beforeEnter?: ContactHook
-                afterEnter?: ContactHook
-                beforeLeave?: ContactHook
-                afterLeave?: ContactHook
-            }
+            default?: boolean | undefined
+            hooks?:
+                | {
+                      beforeEnter?: ContactHook | undefined
+                      afterEnter?: ContactHook | undefined
+                      beforeLeave?: ContactHook | undefined
+                      afterLeave?: ContactHook | undefined
+                  }
+                | undefined
         }
     >
-    access?: { [O in ContactOperation]?: O extends 'list' ? ContactListPolicy : ContactPolicy }
-    hooks?: { [O in ContactOperation]?: { before?: ContactHook; after?: ContactHook } }
+    access?:
+        | { [O in ContactOperation]?: (O extends 'list' ? ContactListPolicy : ContactPolicy) | undefined }
+        | undefined
+    hooks?:
+        | {
+              [O in ContactOperation]?:
+                  | { before?: ContactHook | undefined; after?: ContactHook | undefined }
+                  | undefined
+          }
+        | undefined
 }
 export type ContactModels = Record<string, ContactModel>
-export type ContactDefinition = { fields: ContactFields; states: Record<string, unknown>; idempotency?: unknown }
+export type ContactDefinition = {
+    fields: ContactFields
+    states: Record<string, unknown>
+    idempotency?: unknown
+    list?: ContactModel['list'] | undefined
+}
 export type ContactDefinitions = Record<string, ContactDefinition>
 type ContactStateHooks = {
-    beforeEnter?: ContactHook
-    afterEnter?: ContactHook
-    beforeLeave?: ContactHook
-    afterLeave?: ContactHook
+    beforeEnter?: ContactHook | undefined
+    afterEnter?: ContactHook | undefined
+    beforeLeave?: ContactHook | undefined
+    afterLeave?: ContactHook | undefined
 }
 export type ContactModelDefaults<
-    S extends Record<string, { default?: boolean; hooks?: ContactStateHooks }> = Record<
+    S extends Record<string, { default?: boolean | undefined; hooks?: ContactStateHooks | undefined }> = Record<
         string,
-        { default?: boolean; hooks?: ContactStateHooks }
+        { default?: boolean | undefined; hooks?: ContactStateHooks | undefined }
     >,
 > = {
-    schema?: Omit<NonNullable<ContactModel['schema']>, 'modelName'>
-    list?: ContactModel['list']
-    idempotency?: ContactModel['idempotency']
-    states?: S
-    access?: ContactModel['access']
-    hooks?: ContactModel['hooks']
+    schema?: Omit<NonNullable<ContactModel['schema']>, 'modelName'> | undefined
+    list?: ContactModel['list'] | undefined
+    idempotency?: ContactModel['idempotency'] | undefined
+    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    states?: S | undefined
+    access?: ContactModel['access'] | undefined
+    hooks?: ContactModel['hooks'] | undefined
 }
 export type ContactOptions<M extends ContactModels> = {
     models: M
-    defaults?: ContactModelDefaults
-    limits?: { maxBytes?: number; maxBulk?: number; maxPage?: number; createsPerMinute?: number | false }
+    defaults?: ContactModelDefaults | undefined
+    limits?:
+        | {
+              maxBytes?: number | undefined
+              maxBulk?: number | undefined
+              maxPage?: number | undefined
+              createsPerMinute?: number | false | undefined
+          }
+        | undefined
     /** Runs for HTTP and direct API creation. Use a shared atomic rate limiter in production. */
-    guard?: (context: ContactAccessContext) => void | Promise<void>
-    onHookError?: (event: { model: string; id: string | null; hook: string; error: unknown }) => void | Promise<void>
+    guard?: ((context: ContactAccessContext) => void | Promise<void>) | undefined
+    /** Fallback anonymous scope resolver for rate limiting across models without per-model scope overrides. */
+    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    onHookError?:
+        | ((event: {
+              model: string
+              operation: ContactOperation
+              id: string | null
+              hook: string
+              error: unknown
+          }) => void | Promise<void>)
+        | undefined
 }
 
 /** Adapter output, before response validators and returned-field filtering. Available only on the server. */
@@ -205,14 +249,21 @@ type ModelHook<K extends string, D extends ContactDefinition, O extends ContactO
     context: ContactModelHookContext<K, D, O>,
 ) => void | Promise<void>
 type ModelAccess<K extends string, D extends ContactDefinition> = {
-    [O in ContactOperation]?: (
-        context: ContactModelContext<K, D, O>,
-    ) => O extends 'list' ? false | ContactScope | Promise<false | ContactScope> : boolean | Promise<boolean>
+    [O in ContactOperation]?:
+        | ((
+              context: ContactModelContext<K, D, O>,
+          ) => O extends 'list' ? false | ContactScope | Promise<false | ContactScope> : boolean | Promise<boolean>)
+        | undefined
 }
 type ModelHooks<K extends string, D extends ContactDefinition> = {
-    [O in ContactOperation]?: { before?: ModelHook<K, D, O>; after?: ModelHook<K, D, O> }
+    [O in ContactOperation]?:
+        | { before?: ModelHook<K, D, O> | undefined; after?: ModelHook<K, D, O> | undefined }
+        | undefined
 }
-type Definition<F extends ContactFields, S> = { fields: F; states: { [T in keyof S & string]: { default?: boolean } } }
+type Definition<F extends ContactFields, S> = {
+    fields: F
+    states: { [T in keyof S & string]: { default?: boolean | undefined } }
+}
 type HasExplicitStates<T> = [T] extends [never]
     ? false
     : unknown extends T
@@ -224,28 +275,68 @@ type HasExplicitStates<T> = [T] extends [never]
           : [T[keyof T]] extends [never]
             ? false
             : true
-type EffectiveStates<S, DS, K> = K extends keyof S ? (HasExplicitStates<S[K]> extends true ? S[K] : DS) : DS
-type HasExplicitIdempotency<I, K extends PropertyKey> = string extends keyof I
+type EffectiveStates<S, DS, K> = [S] extends [never]
+    ? DS
+    : K extends keyof S
+      ? HasExplicitStates<S[K]> extends true
+          ? S[K]
+          : DS
+      : DS
+type HasExplicitIdempotency<I, K extends PropertyKey> = [I] extends [never]
     ? false
-    : K extends keyof I
-      ? [Exclude<I[K], undefined>] extends [never]
-          ? false
-          : unknown extends I[K]
+    : string extends keyof I
+      ? false
+      : K extends keyof I
+        ? [Exclude<I[K], undefined>] extends [never]
             ? false
-            : true
-      : false
+            : unknown extends I[K]
+              ? false
+              : true
+        : false
 type EffectiveIdempotency<I, DI, K extends PropertyKey> =
     HasExplicitIdempotency<I, K> extends true ? I[K & keyof I] : DI
 type IsIdempotencyDisabled<V> = [V] extends [never] ? false : [V] extends [false] ? true : false
+type HasExplicitList<T> = [T] extends [never]
+    ? false
+    : unknown extends T
+      ? false
+      : [Exclude<T, undefined>] extends [never]
+        ? false
+        : Record<string, unknown> extends Exclude<T, undefined>
+          ? false
+          : [keyof Exclude<T, undefined>] extends [never]
+            ? false
+            : true
+type MergedList<A, B> = {
+    [P in keyof A | keyof B]: P extends keyof B ? B[P] : P extends keyof A ? A[P] : never
+}
+type EffectiveList<L, DL, K> = [L] extends [never]
+    ? HasExplicitList<DL> extends true
+        ? Exclude<DL, undefined>
+        : never
+    : K extends keyof L
+      ? HasExplicitList<L[K]> extends true
+          ? HasExplicitList<DL> extends true
+              ? MergedList<Exclude<DL, undefined>, Exclude<L[K], undefined>>
+              : Exclude<L[K], undefined>
+          : HasExplicitList<DL> extends true
+            ? Exclude<DL, undefined>
+            : never
+      : HasExplicitList<DL> extends true
+        ? Exclude<DL, undefined>
+        : never
 export type InferredModels<
     F extends Record<string, ContactFields>,
     S extends Record<string, unknown>,
     I extends Record<string, unknown>,
     DS extends Record<string, unknown> = Record<string, never>,
     DI = undefined,
+    L extends Record<string, unknown> = Record<string, never>,
+    DL = undefined,
 > = {
     [K in keyof F & string]: Definition<F[K], EffectiveStates<S, DS, K>> &
-        (IsIdempotencyDisabled<EffectiveIdempotency<I, DI, K>> extends true ? { idempotency: false } : {})
+        (IsIdempotencyDisabled<EffectiveIdempotency<I, DI, K>> extends true ? { idempotency: false } : {}) &
+        (HasExplicitList<EffectiveList<L, DL, K>> extends true ? { list: EffectiveList<L, DL, K> } : {})
 }
 /** Separate reverse mappings retain field values and state keys while contextually typing inline callbacks. */
 export type InferredContactOptions<
@@ -254,38 +345,73 @@ export type InferredContactOptions<
     I extends Record<string, unknown> = Record<string, never>,
     DS extends Record<string, unknown> = Record<string, never>,
     DI extends ContactModel['idempotency'] = undefined,
+    L extends Record<string, unknown> = Record<string, never>,
+    DL extends ContactModel['list'] | undefined = undefined,
 > = {
-    defaults?: {
-        schema?: Omit<NonNullable<ContactModel['schema']>, 'modelName'>
-        list?: ContactModel['list']
-        idempotency?: DI & ContactModel['idempotency']
-        states?: {
-            [T in keyof DS]: {
-                default?: boolean
-                hooks?: {
-                    beforeEnter?: (
-                        context: ContactHookContext & { operation: 'create' | 'transition' },
-                    ) => void | Promise<void>
-                    afterEnter?: (
-                        context: ContactHookContext & { operation: 'create' | 'transition' },
-                    ) => void | Promise<void>
-                    beforeLeave?: (context: ContactHookContext & { operation: 'transition' }) => void | Promise<void>
-                    afterLeave?: (context: ContactHookContext & { operation: 'transition' }) => void | Promise<void>
-                }
-            }
-        }
-        access?: {
-            [O in ContactOperation]?: (
-                context: ContactAccessContext & { operation: O },
-            ) => O extends 'list' ? false | ContactScope | Promise<false | ContactScope> : boolean | Promise<boolean>
-        }
-        hooks?: {
-            [O in ContactOperation]?: {
-                before?: (context: ContactHookContext & { operation: O }) => void | Promise<void>
-                after?: (context: ContactHookContext & { operation: O }) => void | Promise<void>
-            }
-        }
-    }
+    defaults?:
+        | {
+              schema?: Omit<NonNullable<ContactModel['schema']>, 'modelName'> | undefined
+              list?: (DL & ContactModel['list']) | undefined
+              idempotency?: (DI & ContactModel['idempotency']) | undefined
+              rateLimitScope?: ContactAnonymousScopeResolver | undefined
+              states?:
+                  | {
+                        [T in keyof DS]: {
+                            default?: boolean | undefined
+                            hooks?:
+                                | {
+                                      beforeEnter?:
+                                          | ((
+                                                context: ContactHookContext & { operation: 'create' | 'transition' },
+                                            ) => void | Promise<void>)
+                                          | undefined
+                                      afterEnter?:
+                                          | ((
+                                                context: ContactHookContext & { operation: 'create' | 'transition' },
+                                            ) => void | Promise<void>)
+                                          | undefined
+                                      beforeLeave?:
+                                          | ((
+                                                context: ContactHookContext & { operation: 'transition' },
+                                            ) => void | Promise<void>)
+                                          | undefined
+                                      afterLeave?:
+                                          | ((
+                                                context: ContactHookContext & { operation: 'transition' },
+                                            ) => void | Promise<void>)
+                                          | undefined
+                                  }
+                                | undefined
+                        }
+                    }
+                  | undefined
+              access?:
+                  | {
+                        [O in ContactOperation]?:
+                            | ((
+                                  context: ContactAccessContext & { operation: O },
+                              ) => O extends 'list'
+                                  ? false | ContactScope | Promise<false | ContactScope>
+                                  : boolean | Promise<boolean>)
+                            | undefined
+                    }
+                  | undefined
+              hooks?:
+                  | {
+                        [O in ContactOperation]?:
+                            | {
+                                  before?:
+                                      | ((context: ContactHookContext & { operation: O }) => void | Promise<void>)
+                                      | undefined
+                                  after?:
+                                      | ((context: ContactHookContext & { operation: O }) => void | Promise<void>)
+                                      | undefined
+                              }
+                            | undefined
+                    }
+                  | undefined
+          }
+        | undefined
     models: Record<
         string,
         {
@@ -297,90 +423,115 @@ export type InferredContactOptions<
             access?: unknown
             hooks?: unknown
             idempotency?: unknown
+            rateLimitScope?: unknown
         }
     > & {
         [K in keyof F]: {
             fields: F[K]
         }
     } & {
-        [K in keyof NoInfer<F>]: Pick<ContactModel, 'schema' | 'list' | 'validate'> & {
-            access?: ModelAccess<
-                K & string,
-                Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>
-            >
-            hooks?: ModelHooks<
-                K & string,
-                Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>
-            >
+        [K in keyof NoInfer<F>]: Pick<ContactModel, 'schema' | 'validate'> & {
+            access?:
+                | ModelAccess<
+                      K & string,
+                      Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>
+                  >
+                | undefined
+            hooks?:
+                | ModelHooks<
+                      K & string,
+                      Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>
+                  >
+                | undefined
             idempotency?:
                 | false
                 | {
-                      replay?: (
-                          context: ContactModelContext<
-                              K & string,
-                              Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
-                              'create'
-                          >,
-                      ) => boolean | Promise<boolean>
-                      anonymousScope?: (context: {
-                          model: K & string
-                          headers: Headers
-                      }) => string | null | Promise<string | null>
+                      replay?:
+                          | ((
+                                context: ContactModelContext<
+                                    K & string,
+                                    Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
+                                    'create'
+                                >,
+                            ) => boolean | Promise<boolean>)
+                          | undefined
+                      anonymousScope?: ContactAnonymousScopeResolver<K & string> | undefined
                   }
+                | undefined
+            rateLimitScope?: ContactAnonymousScopeResolver<K & string> | undefined
         } & (HasExplicitStates<NoInfer<DS>> extends true
                 ? {}
-                : { states: Record<string, { default?: boolean; hooks?: unknown }> })
+                : { states: Record<string, { default?: boolean | undefined; hooks?: unknown }> })
     } & {
-        [K in keyof I]: Pick<ContactModel, 'fields' | 'schema' | 'list' | 'validate'> & {
+        [K in keyof I]: Pick<ContactModel, 'fields' | 'schema' | 'validate'> & {
             idempotency?: I[K]
         }
     } & {
-        [K in keyof S]: Pick<ContactModel, 'fields' | 'schema' | 'list' | 'validate'> & {
+        [K in keyof S]: Pick<ContactModel, 'fields' | 'schema' | 'validate'> & {
             states?: {
                 [T in keyof S[K]]: {
-                    default?: boolean
-                    hooks?: {
-                        beforeEnter?: ModelHook<
-                            K & string,
-                            Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
-                            'create' | 'transition'
-                        >
-                        afterEnter?: ModelHook<
-                            K & string,
-                            Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
-                            'create' | 'transition'
-                        >
-                        beforeLeave?: ModelHook<
-                            K & string,
-                            Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
-                            'transition'
-                        >
-                        afterLeave?: ModelHook<
-                            K & string,
-                            Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
-                            'transition'
-                        >
-                    }
+                    default?: boolean | undefined
+                    hooks?:
+                        | {
+                              beforeEnter?:
+                                  | ModelHook<
+                                        K & string,
+                                        Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
+                                        'create' | 'transition'
+                                    >
+                                  | undefined
+                              afterEnter?:
+                                  | ModelHook<
+                                        K & string,
+                                        Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
+                                        'create' | 'transition'
+                                    >
+                                  | undefined
+                              beforeLeave?:
+                                  | ModelHook<
+                                        K & string,
+                                        Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
+                                        'transition'
+                                    >
+                                  | undefined
+                              afterLeave?:
+                                  | ModelHook<
+                                        K & string,
+                                        Definition<NoInfer<F>[K & string], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
+                                        'transition'
+                                    >
+                                  | undefined
+                          }
+                        | undefined
                 }
             }
         }
+    } & {
+        [K in keyof L]: Pick<ContactModel, 'fields' | 'schema' | 'validate'> & {
+            list?: L[K]
+        }
     }
 } & Omit<ContactOptions<ContactModels>, 'models' | 'defaults' | 'guard' | 'onHookError'> & {
-        guard?: (
-            context: {
-                [K in keyof NoInfer<F> & string]: ContactModelContext<
-                    K,
-                    Definition<NoInfer<F>[K], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
-                    'create'
-                >
-            }[keyof NoInfer<F> & string],
-        ) => void | Promise<void>
-        onHookError?: (event: {
-            model: keyof NoInfer<F> & string
-            id: string | null
-            hook: `${ContactOperation}.after` | 'afterEnter' | 'afterLeave'
-            error: unknown
-        }) => void | Promise<void>
+        guard?:
+            | ((
+                  context: {
+                      [K in keyof NoInfer<F> & string]: ContactModelContext<
+                          K,
+                          Definition<NoInfer<F>[K], EffectiveStates<NoInfer<S>, NoInfer<DS>, K>>,
+                          'create'
+                      >
+                  }[keyof NoInfer<F> & string],
+              ) => void | Promise<void>)
+            | undefined
+        onHookError?:
+            | ((event: {
+                  model: keyof NoInfer<F> & string
+                  operation: ContactOperation
+                  id: string | null
+                  hook: `${ContactOperation}.after` | 'afterEnter' | 'afterLeave'
+                  error: unknown
+              }) => void | Promise<void>)
+            | undefined
     }
 type InputValue<F extends ContactField> = F extends { validate: infer S extends StandardSchemaV1 }
     ? StandardSchemaV1.InferInput<S>
@@ -414,6 +565,7 @@ export type ContactInput<F extends ContactFields> = {
     [K in keyof F as F[K] extends { input: false } ? never : OptionalInput<F[K]> extends true ? K : never]?:
         | InputValue<F[K]>
         | (F[K] extends { required: false } ? null : never)
+        | undefined
 }
 export type ContactRecord<D extends ContactDefinition> = {
     id: string
@@ -461,12 +613,12 @@ export type ContactMutationResult<M extends ContactDefinitions = ContactDefiniti
     }
 }[keyof M & string]
 export type ContactListQuery = {
-    cursor?: string
-    limit?: number
-    filters?: ContactScopeTerm[]
-    orderBy?: { field: string; direction: 'asc' | 'desc' }
-    search?: { field: string; term: string }
-    count?: boolean
+    cursor?: string | undefined
+    limit?: number | undefined
+    filters?: readonly ContactScopeTerm[] | undefined
+    orderBy?: { field: string; direction: 'asc' | 'desc' } | undefined
+    search?: { field: string; term: string } | undefined
+    count?: boolean | undefined
 }
 export type ContactListBody<M extends ContactDefinitions> = ContactListQuery & { model: keyof M & string }
 export type ContactReadResult<M extends ContactDefinitions = ContactDefinitions> = {
@@ -478,7 +630,7 @@ export type ContactListResult<M extends ContactDefinitions = ContactDefinitions>
         records: ContactRecord<M[K]>[]
         nextCursor: string | null
         hasMore: boolean
-        count?: number
+        count?: number | undefined
         hooks: ContactHookResult
     }
 }[keyof M & string]
@@ -510,9 +662,9 @@ export type ContactMaintenanceBody<M extends ContactDefinitions> = {
                       | InputValue<M[K]['fields'][P]>
                       | (M[K]['fields'][P] extends { required: false } ? null : never)
               }
-              userId?: string | null
-              state?: keyof M[K]['states'] & string
-              idempotencyKey?: M[K] extends { idempotency: false } ? never : string
+              userId?: string | null | undefined
+              state?: (keyof M[K]['states'] & string) | undefined
+              idempotencyKey?: (M[K] extends { idempotency: false } ? never : string) | undefined
           }
         | {
               operation: 'update'

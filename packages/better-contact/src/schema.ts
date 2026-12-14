@@ -130,6 +130,8 @@ export function mergeModelDefaults(
             throw new Error('Unsupported contact defaults.access configuration')
         if (defaults.hooks !== undefined && !object(defaults.hooks))
             throw new Error('Unsupported contact defaults.hooks configuration')
+        if (defaults.rateLimitScope !== undefined && typeof defaults.rateLimitScope !== 'function')
+            throw new Error('Unsupported contact defaults.rateLimitScope configuration')
     }
     if (!object(models)) throw new Error('Contact models must be an object')
     const merged: ContactModels = {}
@@ -146,6 +148,7 @@ export function mergeModelDefaults(
                   ? { ...defaults.states }
                   : defaults?.states
         const idempotency = model.idempotency !== undefined ? model.idempotency : defaults?.idempotency
+        const rateLimitScope = model.rateLimitScope !== undefined ? model.rateLimitScope : defaults?.rateLimitScope
         let schema = model.schema
         if (defaults?.schema !== undefined) {
             const schemaFields =
@@ -192,6 +195,7 @@ export function mergeModelDefaults(
             ...(schema !== undefined ? { schema } : {}),
             ...(list !== undefined ? { list } : {}),
             ...(idempotency !== undefined ? { idempotency } : {}),
+            ...(rateLimitScope !== undefined ? { rateLimitScope } : {}),
             ...(access !== undefined ? { access } : {}),
             ...(hooks !== undefined ? { hooks } : {}),
         }
@@ -253,6 +257,7 @@ export function buildSchema(models: ContactModels) {
             throw new Error(`Unsafe or colliding contact table: ${modelName}`)
         tables.add(normalized(modelName))
         for (const [key, override] of Object.entries(definition.schema?.fields ?? {})) {
+            if (override === undefined) continue
             if (
                 !Object.hasOwn(baseFields, key) ||
                 Object.keys(override).some(
@@ -322,6 +327,8 @@ export function buildSchema(models: ContactModels) {
                 Object.values(definition.idempotency).some((value) => typeof value !== 'function'))
         )
             throw new Error('Unsupported contact idempotency configuration')
+        if (definition.rateLimitScope !== undefined && typeof definition.rateLimitScope !== 'function')
+            throw new Error(`Unsupported contact rateLimitScope configuration: ${model}`)
     }
     return schema
 }

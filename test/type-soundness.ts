@@ -3,10 +3,39 @@ import { createAuthClient } from 'better-auth/client'
 import * as v from 'valibot'
 import * as z from 'zod'
 
-import { contactClient } from '../packages/better-contact/src/client'
-import type { ContactCreateChanges as ClientContactCreateChanges } from '../packages/better-contact/src/client'
-import { contact } from '../packages/better-contact/src/index'
+import {
+    applyContactBulkResult,
+    buildContactListQuery,
+    contactClient,
+    contactDateHeader,
+    createContactSubmitter,
+    mutateContactRecord,
+} from '../packages/better-contact/src/client'
 import type {
+    ContactCreateChanges as ClientContactCreateChanges,
+    ContactFriendlyListQuery,
+    ContactSubmitter,
+    NormalizedCreateResult,
+} from '../packages/better-contact/src/client'
+import { contactQueryClient } from '../packages/better-contact/src/client-query'
+import type { ContactListQueryView, ContactQueryOptions } from '../packages/better-contact/src/client-query'
+import {
+    allowAllScope,
+    composeGuards,
+    contact,
+    contactDateHeader as serverContactDateHeader,
+    contactPolicy,
+    defineStates,
+    hmacAnonymousScope,
+    publicForm,
+    scopeIn,
+    ticketWorkflow,
+    turnstileGuard,
+    userInquiry,
+    userReference,
+} from '../packages/better-contact/src/index'
+import type {
+    ContactAnonymousScopeResolver,
     ContactCreateBody,
     ContactCreateChanges,
     ContactHook,
@@ -14,10 +43,15 @@ import type {
     ContactInput,
     ContactJsonValue,
     ContactListPolicy,
+    ContactListQuery,
+    ContactMaintenanceBody,
+    ContactModel,
     ContactModelDefaults,
+    ContactOperation,
     ContactPolicy,
     ContactRecord,
     ContactResolveContext,
+    ContactScopeTerm,
     ContactSession,
 } from '../packages/better-contact/src/index'
 
@@ -36,7 +70,9 @@ const auth = betterAuth({
             },
             onHookError(event) {
                 assertType<Equal<typeof event.model, 'feedback' | 'inquiry' | 'abuse_report'>>()
+                assertType<Equal<typeof event.operation, ContactOperation>>()
             },
+            rateLimitScope: ({ headers }) => headers.get('x-ip'),
             models: {
                 feedback: {
                     idempotency: false,
@@ -180,6 +216,10 @@ const auth = betterAuth({
                             assertType<Equal<typeof model, 'inquiry'>>()
                             return 'verified'
                         },
+                    },
+                    rateLimitScope: ({ model }) => {
+                        assertType<Equal<typeof model, 'inquiry'>>()
+                        return 'rate-verified'
                     },
                 },
                 abuse_report: {
@@ -532,5 +572,221 @@ contact({
             // @ts-expect-error Model-level validate requires a StandardSchemaV1 object.
             validate: 'not-a-schema',
         },
+    },
+})
+
+// Part 1 & 2 & 3 soundness: exactOptionalPropertyTypes, presets, policies, guards, list inference, and client query.
+void contactDateHeader
+void serverContactDateHeader
+const maybeUndefined: string | undefined = undefined
+const exactOptionalListQuery: ContactListQuery = {
+    cursor: maybeUndefined,
+    limit: undefined,
+    filters: undefined,
+    orderBy: undefined,
+    search: undefined,
+    count: undefined,
+}
+const readonlyInTerm: ContactScopeTerm = {
+    field: 'state',
+    operator: undefined,
+    value: ['open', 'closed'] as const,
+}
+void exactOptionalListQuery
+void readonlyInTerm
+
+const sharedAnonScope: ContactAnonymousScopeResolver = hmacAnonymousScope({
+    secret: 'shared-hmac-secret-at-least-sixteen-bytes',
+    cookie: 'vid',
+    ipHeader: 'x-forwarded-for',
+    includeUserAgent: true,
+})
+const standalonePolicy: ContactPolicy = contactPolicy.all(
+    contactPolicy.authenticated(),
+    contactPolicy.any(contactPolicy.owner(), contactPolicy.role(['admin'])),
+)
+const standaloneModel: ContactModel = {
+    fields: { subject: { type: 'string' } },
+    states: defineStates(['open', 'closed']),
+    schema: userReference('set null'),
+    rateLimitScope: sharedAnonScope,
+    access: {
+        create: standalonePolicy,
+        list: () => scopeIn('state', ['open', 'closed'] as const),
+        read: ({ session }) => !!session && allowAllScope.where.length === 0,
+    },
+}
+void standaloneModel
+
+const presetAuth = betterAuth({
+    plugins: [
+        contact({
+            guard: composeGuards(turnstileGuard({ secret: 'ts-secret', skipAuthenticated: true })),
+            defaults: {
+                rateLimitScope: sharedAnonScope,
+                list: { filters: ['state'], count: true },
+            },
+            models: {
+                lead_unkeyed: publicForm({
+                    fields: { email: { type: 'string' } },
+                    idempotency: false,
+                    rateLimitScope: sharedAnonScope,
+                    list: { filters: ['state'], orderBy: ['createdAt'] },
+                }),
+                lead_keyed: publicForm({
+                    fields: { email: { type: 'string' } },
+                    anonymousScope: sharedAnonScope,
+                    replay: contactPolicy.anyone(),
+                }),
+                support_inquiry: userInquiry({
+                    fields: { subject: { type: 'string' }, urgent: { type: 'boolean' } },
+                    staffRoles: ['support'],
+                    editableInStates: ['open'],
+                    access: {
+                        update: contactPolicy.all(contactPolicy.owner(), ({ record }) => record?.urgent === false),
+                    },
+                    list: {
+                        filters: ['state', 'urgent'],
+                        orderBy: ['createdAt'],
+                        search: ['subject'],
+                        count: true,
+                    },
+                }),
+                support_ticket: ticketWorkflow({
+                    staffRoles: ['support'],
+                    adminRoles: ['admin'],
+                    transitions: {
+                        open: ['in_progress', 'closed'],
+                        in_progress: ['resolved'],
+                    },
+                    fields: {
+                        title: { type: 'string' },
+                        priority: { type: 'number' },
+                    },
+                    list: {
+                        filters: ['state', 'priority', 'userId'],
+                        orderBy: ['createdAt', 'priority'],
+                        search: ['title'],
+                        count: true,
+                    },
+                }),
+            },
+        }),
+    ],
+})
+
+const presetClient = createAuthClient({
+    plugins: [contactClient<typeof presetAuth>(), contactQueryClient<typeof presetAuth>()],
+})
+type PresetPlugin = (typeof presetAuth.options.plugins)[0]
+type PresetModels = PresetPlugin['options']['models']
+
+async function presetAndClientDxChecks() {
+    assertType<Equal<IsAny<typeof presetClient.contact>, false>>()
+    assertType<Equal<IsAny<typeof presetClient.contactQuery>, false>>()
+
+    await presetClient.contact.leadUnkeyed.create({ data: { email: 'a@b.com' } })
+    // @ts-expect-error publicForm with idempotency: false forbids idempotencyKey.
+    await presetClient.contact.leadUnkeyed.create({ data: { email: 'a@b.com' }, idempotencyKey: 'nope' })
+    await presetClient.contact.leadKeyed.create({ data: { email: 'a@b.com' }, idempotencyKey: 'key-1234567890123456' })
+    // @ts-expect-error publicForm with anonymousScope requires idempotencyKey.
+    await presetClient.contact.leadKeyed.create({ data: { email: 'a@b.com' } })
+
+    // @ts-expect-error support_ticket transition validates literal state keys.
+    await presetClient.contact.supportTicket.transition({ id: '1', revision: 0, state: 'unknown' })
+    await presetClient.contact.supportTicket.transition({ id: '1', revision: 0, state: 'in_progress' })
+
+    const directLeadProbe = await presetClient.contact.leadKeyed.create({
+        data: { email: 'a@b.com' },
+        idempotencyKey: 'key-1234567890123456',
+    })
+    if (directLeadProbe.data) {
+        assertType<Equal<typeof directLeadProbe.data.model, 'lead_keyed'>>()
+    }
+    const submitter = createContactSubmitter(presetClient.contact.leadKeyed.create)
+    const submitterTypeProbe: ContactSubmitter<
+        ContactRecord<PresetModels['lead_keyed']>,
+        'lead_keyed',
+        { email: string }
+    > = submitter
+    void submitterTypeProbe
+    const subRes = await submitter.submit({ email: 'a@b.com' })
+    if (subRes.data) {
+        const checkSubData: NormalizedCreateResult<
+            ContactRecord<PresetModels['lead_keyed']>,
+            'lead_keyed'
+        > = subRes.data
+        assertType<Equal<typeof subRes.data.model, 'lead_keyed'>>()
+        assertType<Equal<typeof subRes.data.record, ContactRecord<PresetModels['lead_keyed']> | null>>()
+        void checkSubData
+    }
+    // @ts-expect-error submitter rejects wrong field types on inferred input.
+    await submitter.submit({ email: 123 })
+
+    const friendlyQuery: ContactFriendlyListQuery<PresetModels['support_ticket']> = {
+        filters: { state: 'open', priority: [1, 2] },
+        orderBy: { field: 'priority', direction: 'desc' },
+        search: { field: 'title', term: 'bug' },
+        cursor: null,
+    }
+    const builtQuery = buildContactListQuery<PresetModels['support_ticket']>(friendlyQuery)
+    void builtQuery
+    const badFriendly: ContactFriendlyListQuery<PresetModels['support_ticket']> = {
+        // @ts-expect-error Filter key is checked against preserved list.filters allowlist.
+        filters: { nonexistent: 'x' },
+    }
+    void badFriendly
+
+    const queryOpts: ContactQueryOptions = { auth: 'optional' }
+    const view: ContactListQueryView<PresetModels['support_ticket'], 'support_ticket'> =
+        presetClient.contactQuery.createListQuery('support_ticket', friendlyQuery, queryOpts)
+    const state = view.list.get()
+    if (state.data?.records[0]) {
+        const firstTicket = state.data.records[0]
+        assertType<Equal<typeof firstTicket.title, string>>()
+        assertType<Equal<typeof firstTicket.state, 'open' | 'in_progress' | 'resolved' | 'closed'>>()
+        const outcome = await mutateContactRecord(
+            firstTicket,
+            ({ id, revision }) => presetClient.contact.supportTicket.transition({ id, revision, state: 'in_progress' }),
+            {
+                onConflict: 'retry',
+                read: ({ id }) => presetClient.contact.supportTicket.read({ id }),
+                retryIf: (latest) => latest.state === 'open',
+            },
+        )
+        void outcome
+        const bulkApplied = applyContactBulkResult(
+            state.data.records,
+            [{ operation: 'transition', id: firstTicket.id }],
+            { results: [] },
+        )
+        void bulkApplied
+    }
+    const maint: ContactMaintenanceBody<PresetModels> = {
+        operation: 'create',
+        model: 'lead_keyed',
+        data: { email: 'm@b.com' },
+        userId: undefined,
+        state: undefined,
+        idempotencyKey: undefined,
+    }
+    void maint
+}
+void presetAndClientDxChecks
+
+// @ts-expect-error publicForm disallows omitting both anonymousScope and idempotency: false.
+publicForm({ fields: { msg: { type: 'string' } } })
+// @ts-expect-error publicForm disallows combining idempotency: false with anonymousScope.
+publicForm({
+    fields: { msg: { type: 'string' } },
+    idempotency: false,
+    anonymousScope: sharedAnonScope,
+})
+ticketWorkflow({
+    staffRoles: ['support'],
+    fields: { title: { type: 'string' } },
+    transitions: {
+        // @ts-expect-error Invalid target state in ticketWorkflow transitions.
+        open: ['nonexistent'],
     },
 })

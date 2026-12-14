@@ -1,8 +1,13 @@
+import { DatabaseSync } from 'node:sqlite'
+
+import { betterAuth } from 'better-auth'
 import { createAuthClient } from 'better-auth/client'
+import { getMigrations } from 'better-auth/db/migration'
 import { expect, it } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contactClient } from '../../packages/better-contact/src/client'
+import { contactClient, contactDateHeader } from '../../packages/better-contact/src/client'
+import { contact } from '../../packages/better-contact/src/index'
 import { setup } from '../utils'
 
 it('shares authorization, validation, scoping and hooks across native model and generic client/server routes', async () => {
@@ -214,8 +219,10 @@ it('keeps saved identities and receipts when actual output Dates exceed metadata
         expect(
             (await client.contact.feedback.create({ data: body.data, idempotencyKey: body.idempotencyKey })).data,
         ).toEqual({ model: 'feedback', id: first.data!.id, accepted: true, replayed: true })
-        expect((await client.contact.feedback.read({ id: first.data!.id })).error).toMatchObject({
+        const readError = await client.contact.feedback.read({ id: first.data!.id })
+        expect(readError.error).toMatchObject({
             code: 'CONTACT_OUTPUT',
+            status: 500,
         })
         const changed = await client.contact.feedback.bulk({
             items: [{ operation: 'update', id: first.data!.id, revision: 0, data: { message: 'updated' } }],
@@ -312,5 +319,123 @@ it('works cleanly with omitted or relative baseURL and revives wildcard date pat
         expect(firstRow?.followUpAt).toBeInstanceOf(Date)
     } finally {
         app.close()
+    }
+})
+
+it('supports SSR relative basePath and cross-origin POST with origin/CSRF checks enabled', async () => {
+    const database = new DatabaseSync(':memory:')
+    try {
+        const auth = betterAuth({
+            database,
+            baseURL: 'http://localhost:3000',
+            basePath: '/auth',
+            secret: 'ssr-cors-contact-secret-more-than-thirty-two-chars',
+            trustedOrigins: ['https://app.example'],
+            advanced: {
+                disableOriginCheck: false,
+                disableCSRFCheck: false,
+            },
+            logger: { disabled: true },
+            plugins: [
+                contact({
+                    models: {
+                        feedback: {
+                            idempotency: false,
+                            fields: { message: { type: 'string' }, dueAt: { type: 'date' } },
+                            states: { received: { default: true } },
+                            access: { create: () => true, list: () => ({ where: [] }) },
+                        },
+                    },
+                }),
+            ],
+        })
+        await (await getMigrations(auth.options)).runMigrations()
+
+        // SSR client with relative baseURL: fetch receives /auth/... (rewritten to http://localhost:3000/auth/...).
+        const ssrClient = createAuthClient({
+            plugins: [contactClient<typeof auth>()],
+            fetchOptions: {
+                baseURL: '/auth',
+                customFetchImpl: (input, init) => {
+                    const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+                    const resolved = url.startsWith('http') ? url : `http://localhost:3000${url}`
+                    return auth.handler(new Request(resolved, init))
+                },
+            },
+        })
+        const due = new Date('2026-11-01T12:00:00.000Z')
+        const ssrCreated = await ssrClient.contact.feedback.create({ data: { message: 'ssr', dueAt: due } })
+        expect(ssrCreated.error).toBeNull()
+        expect(ssrCreated.data?.record?.dueAt).toEqual(due)
+        const ssrList = await ssrClient.contact.feedback.list({})
+        expect(ssrList.data?.records[0]?.dueAt).toBeInstanceOf(Date)
+
+        // Cross-origin trusted POST returns Access-Control-Expose-Headers including contactDateHeader and revives Dates.
+        const corsClient = createAuthClient({
+            baseURL: 'https://api.example/auth',
+            plugins: [contactClient<typeof auth>()],
+            fetchOptions: {
+                headers: { origin: 'https://app.example', cookie: 'csrf_test=1' },
+                customFetchImpl: async (input, init) => {
+                    const req = new Request(input, init)
+                    const mappedUrl = req.url.replace('https://api.example', 'http://localhost:3000')
+                    const res = await auth.handler(new Request(mappedUrl, req))
+                    return res
+                },
+            },
+        })
+        const corsCreated = await corsClient.contact.feedback.create({ data: { message: 'cors', dueAt: due } })
+        expect(corsCreated.error).toBeNull()
+        expect(corsCreated.data?.record?.dueAt).toEqual(due)
+
+        const rawCorsRes = await auth.handler(
+            new Request('http://localhost:3000/auth/contact/feedback/list', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://app.example',
+                    cookie: 'csrf_test=1',
+                },
+                body: '{}',
+            }),
+        )
+        expect(rawCorsRes.status).toBe(200)
+        expect(rawCorsRes.headers.get('access-control-expose-headers')).toContain(contactDateHeader)
+
+        // Untrusted cookie-bearing cross-origin POST is rejected with 403 by Better Auth origin/CSRF check.
+        const untrustedRes = await auth.handler(
+            new Request('http://localhost:3000/auth/contact/feedback/create', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://evil.example',
+                    cookie: 'csrf_test=1',
+                },
+                body: JSON.stringify({ data: { message: 'bad', dueAt: due } }),
+            }),
+        )
+        expect(untrustedRes.status).toBe(403)
+
+        // Cross-origin proxy stripping x-better-contact-date-paths produces diagnostic error.
+        const strippedClient = createAuthClient({
+            baseURL: 'https://api.example/auth',
+            plugins: [contactClient<typeof auth>()],
+            fetchOptions: {
+                headers: { origin: 'https://app.example' },
+                customFetchImpl: async (input, init) => {
+                    const req = new Request(input, init)
+                    const mappedUrl = req.url.replace('https://api.example', 'http://localhost:3000')
+                    const res = await auth.handler(new Request(mappedUrl, req))
+                    const strippedHeaders = new Headers(res.headers)
+                    strippedHeaders.delete(contactDateHeader)
+                    return new Response(res.body, { status: res.status, headers: strippedHeaders })
+                },
+            },
+        })
+        await expect(strippedClient.contact.feedback.list({})).rejects.toThrow(
+            /Access-Control-Expose-Headers.*x-better-contact-date-paths/u,
+        )
+    } finally {
+        database.close()
     }
 })

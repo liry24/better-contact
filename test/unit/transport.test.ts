@@ -1,10 +1,14 @@
-import { expect, it } from 'vite-plus/test'
+import { afterEach, expect, it, vi } from 'vite-plus/test'
 
 import { isContactRequest, parseContactResponse } from '../../packages/better-contact/src/client-response'
 import { contactResponse } from '../../packages/better-contact/src/response'
-import { dateHeader, dateHeaderLimit } from '../../packages/better-contact/src/wire'
+import { contactDateHeader, dateHeader, dateHeaderLimit } from '../../packages/better-contact/src/wire'
 const iso = '2026-10-05T01:02:03.123Z'
 const metadata = (paths: unknown) => JSON.stringify({ v: 1, paths })
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+})
 
 it('revives only explicit date paths and rejects every invalid path before mutation', () => {
     const body = JSON.stringify({ text: iso, nested: { dates: [iso, iso] } })
@@ -224,4 +228,40 @@ it('supports relative same-origin contact routes when baseURL is omitted and 100
     }
     expect(contactResponse(context, page)).toBe(page)
     expect(responseHeaders.get(dateHeader)!.length).toBeLessThanOrEqual(dateHeaderLimit)
+})
+
+it('exports contactDateHeader, emits CORS diagnostics on missing headers, and handles SSR/custom baseURL edge cases', () => {
+    expect(contactDateHeader).toBe('x-better-contact-date-paths')
+    expect(dateHeader).toBe(contactDateHeader)
+
+    const body = JSON.stringify({ text: iso })
+    expect(() => parseContactResponse(body, null)).toThrow(
+        'Missing contact date metadata (x-better-contact-date-paths). If calling cross-origin, ensure Access-Control-Expose-Headers includes x-better-contact-date-paths.',
+    )
+    expect(() => parseContactResponse(body, '')).toThrow(/Access-Control-Expose-Headers/u)
+    expect(() => parseContactResponse(body, 'not-json')).toThrow('Missing or invalid contact date metadata')
+
+    expect(() =>
+        contactResponse({ responseHeaders: new Headers(), setHeader: () => {} }, { records: [Array(2)] }),
+    ).toThrow(expect.objectContaining({ statusCode: 500, body: expect.objectContaining({ code: 'CONTACT_OUTPUT' }) }))
+
+    // Root baseURL with trailing slash (`prefix === ''`) and custom basePath with trailing slash.
+    expect(isContactRequest('http://localhost:3000/contact/create', 'http://localhost:3000/')).toBe(true)
+    expect(isContactRequest('/custom/auth/contact/feedback/list/', '/custom/auth/')).toBe(true)
+    expect(isContactRequest('/auth/contact/create', undefined)).toBe(true)
+    expect(isContactRequest('/custom/contact/list', '')).toBe(true)
+    expect(isContactRequest('/api/auth/contact/feedback/create/', undefined)).toBe(true)
+
+    // SSR with relative baseURL accepts server-resolved localhost URLs and rejects protocol-relative URLs.
+    expect(isContactRequest('http://localhost:3000/auth/contact/feedback/list', '/auth')).toBe(true)
+    expect(isContactRequest('http://localhost:3000/api/auth/contact/create', '/api/auth')).toBe(true)
+    expect(isContactRequest('//evil.test/auth/contact/create', '/auth')).toBe(false)
+
+    // Browser origin rejects cross-origin targets even with relative baseURL or omitted baseURL.
+    vi.stubGlobal('location', { origin: 'https://app.example' })
+    expect(isContactRequest('/auth/contact/feedback/list', '/auth')).toBe(true)
+    expect(isContactRequest('https://app.example/auth/contact/feedback/list', '/auth')).toBe(true)
+    expect(isContactRequest('https://elsewhere.test/auth/contact/feedback/list', '/auth')).toBe(false)
+    expect(isContactRequest('https://app.example/custom/contact/create', undefined)).toBe(true)
+    expect(isContactRequest('https://elsewhere.test/custom/contact/create', undefined)).toBe(false)
 })

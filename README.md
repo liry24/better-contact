@@ -4,6 +4,8 @@ Application-defined feedback, abuse reports, ratings, and inquiries for [Better 
 
 ## Install
 
+Requires **Node.js >= 22** and **Better Auth ^1.7.29** (`better-auth` and `@better-auth/core`).
+
 ```sh
 npm install better-contact
 ```
@@ -86,7 +88,7 @@ const { data, error } = await client.contact.feedback.create({
 
 On the server, call `auth.api.feedbackCreateContact({ body: { data }, headers })` or the generic `auth.api.createContact({ body: { model: 'feedback', data }, headers })`. Both enforce the same validation and access policies as HTTP.
 
-> **Proxy / CORS note:** Preserve the `x-better-contact-date-paths` response header through proxies and CORS so `contactClient` can restore `Date` values.
+> **Proxy / CORS note:** Preserve the `x-better-contact-date-paths` response header (`contactDateHeader`, exported from both `better-contact` and `better-contact/client`) through proxies and include it in `Access-Control-Expose-Headers` for cross-origin browsers so `contactClient` can restore `Date` values. Direct `auth.api.*` calls bypass HTTP date-metadata serialization limits and return native `Date` values directly.
 
 ## Access Control & Listing
 
@@ -107,20 +109,113 @@ list: {
 },
 ```
 
-Client queries are always ANDed with the policy scope, returning `{ model, records, hasMore, nextCursor, count? }` with URL-safe Base64url cursors:
+If your `access.list` policy returns invalid scopes, `CONTACT_SCOPE` fails with `403`. Client queries are always ANDed with the policy scope, returning `{ model, records, hasMore, nextCursor, count? }` with URL-safe Base64url cursors:
 
 ```ts
-const { data } = await client.contact.feedback.list({
-  filters: [{ field: 'state', value: 'received' }],
-  orderBy: { field: 'createdAt', direction: 'desc' },
-  search: { field: 'message', term: 'keyboard' },
-  count: true,
-  limit: 20,
-})
+import { buildContactListQuery } from 'better-contact/client'
+
+const { data } = await client.contact.feedback.list(
+  buildContactListQuery({
+    filters: { state: 'received' },
+    orderBy: { field: 'createdAt', direction: 'desc' },
+    search: { field: 'message', term: 'keyboard' },
+    count: true,
+    limit: 20,
+  }),
+)
 if (data?.hasMore && data.nextCursor) {
   // Fetch the next page with cursor: data.nextCursor
 }
 ```
+
+## Server Helpers: Presets, Policies & Guards
+
+`better-contact` exports optional composable helpers (server-only; never bundled into `better-contact/client`):
+
+```ts
+import {
+  composeGuards,
+  contact,
+  contactPolicy,
+  defineStates,
+  hmacAnonymousScope,
+  publicForm,
+  ticketWorkflow,
+  turnstileGuard,
+  userInquiry,
+  userReference,
+} from 'better-contact'
+import { z } from 'zod'
+
+const anonIpScope = hmacAnonymousScope({
+  secret: process.env.CONTACT_SCOPE_SECRET!,
+  cookie: 'visitor_id',
+  ipHeader: 'x-forwarded-for',
+})
+
+export const auth = betterAuth({
+  plugins: [
+    contact({
+      guard: composeGuards(turnstileGuard({ secret: process.env.TURNSTILE_SECRET!, skipAuthenticated: true })),
+      rateLimitScope: anonIpScope,
+      models: {
+        feedback: publicForm({
+          anonymousScope: anonIpScope,
+          fields: { message: { type: 'string', validate: z.string().min(1) } },
+        }),
+        inquiry: userInquiry({
+          fields: { subject: { type: 'string' }, body: { type: 'string' } },
+          staffRoles: ['support'],
+          editableInStates: ['open'],
+        }),
+        ticket: ticketWorkflow({
+          staffRoles: ['support'],
+          adminRoles: ['admin'],
+          transitions: { open: ['in_progress', 'closed'], in_progress: ['resolved'] },
+          fields: { title: { type: 'string' }, priority: { type: 'number' } },
+          list: { filters: ['state', 'priority'], orderBy: ['createdAt', 'priority'], search: ['title'], count: true },
+        }),
+      },
+    }),
+  ],
+})
+```
+
+- **Schema helpers:** `defineStates(['open', 'closed'])` marks the first key `{ default: true }`; `userReference('set null')` builds the `schema` foreign key to `user.id`.
+- **Policy builders (`contactPolicy`, `allowAllScope`, `scopeIn`):** `anyone()`, `authenticated()`, `owner(ownerField?)`, `ownList(ownerField?)`, `role(roles, opts?)`, `roleList(roles, opts?)`, `staffOrOwnList(roles, opts?)`, `whenState(states)`, `transitionMap(map, { allowNoop? })`, and short-circuit async `all(...policies)` / `any(...policies)`.
+- **Guards & anonymous scopes:** `hmacAnonymousScope({ secret, cookie?, ipHeader?, extract?, includeUserAgent? })` returns a 64-char HMAC-SHA256 hex digest; `turnstileGuard({ secret, header?, ipHeader?, timeoutMs?, verifyUrl?, skipAuthenticated?, fetch? })` verifies tokens and fails closed with `403 CONTACT_TURNSTILE`; `composeGuards(...guards)` chains guards sequentially.
+- **Presets:** `publicForm` requires either `anonymousScope` or `idempotency: false`; `userInquiry` links `user.id` with optional `staffRoles` and `editableInStates`; `ticketWorkflow` provides staff triage, `transitions`, and optional `adminRoles` delete access.
+
+## Client Helpers & Reactive Queries
+
+`better-contact/client` exports zero-dependency tree-shakeable helpers alongside `contactClient`:
+
+- `createContactSubmitter(createFn, options?)`: manages `16–128` `idempotencyKey` generation, reuses the key on identical error retries, rotates on field changes or success, deduplicates concurrent identical submissions, fails concurrent modified submissions with `409 CONTACT_SUBMISSION_IN_FLIGHT`, and normalizes `replayed: true` / `output: 'failed'` (`record: null`, `revision: number | null`).
+- `mutateContactRecord(record, mutateFn, conflictPolicy?)`: sends `{ id, revision }`, detects `409` / `CONTACT_CONFLICT`, and supports `onConflict: 'reload'` or `'retry'` (with `read` and optional `retryIf`).
+- `applyContactBulkResult(records, items, bulkResult)`: positionally reconciles `update`, `transition`, and `delete` outcomes into a new `records` array and reports `failures` and `conflictIds`.
+- `buildContactListQuery(query?)`: converts flat filter objects or term arrays, strips `[%_\\]` and trims `search.term`, and drops empty/null cursors and `undefined` fields.
+
+For reactive Nanostores queries, use the optional `better-contact/client/query` subpath (`nanostores` + `better-auth/client`):
+
+```ts
+import { createAuthClient } from 'better-auth/client'
+import { contactClient } from 'better-contact/client'
+import { contactQueryClient } from 'better-contact/client/query'
+import type { auth } from './auth'
+
+const client = createAuthClient({
+  plugins: [contactClient<typeof auth>(), contactQueryClient<typeof auth>()],
+})
+
+const view = client.contactQuery.createListQuery(
+  'ticket',
+  { filters: { state: 'open' }, limit: 20 },
+  { auth: 'required' }, // Or 'optional' for anonymous/public lists
+)
+// Subscribe via view.list; paginate/filter via view.setQuery, view.nextPage, view.resetPage, view.refetch, view.dispose
+```
+
+List queries automatically invalidate on `/contact/(?:.../)?(?:create|update|transition|delete|bulk)` mutations via `atomListeners`.
 
 ## Operations & Lifecycle
 
@@ -140,7 +235,7 @@ Every operation also has a model-bound shortcut (e.g. `client.contact.feedback.t
 - **JSON normalization:** In `type: 'json'` fields without a custom `transform.input`, own enumerable plain-object properties with `undefined` values are recursively omitted before storage and idempotency fingerprinting, while `undefined` array elements (`[undefined]`), non-plain values, cycles, and `__proto__`/`prototype`/`constructor` keys are rejected (`CONTACT_FIELDS`).
 - **Shared defaults (`defaults`):** Pass `defaults` alongside `models` to share `states`, `idempotency`, `schema` (`fields` only; `modelName` stays per-model), `list`, `access`, and `hooks` across models (exported helper: `mergeModelDefaults(defaults, models)`). Models may omit `states` when `defaults.states` is provided, and override any section individually.
 - **Optimistic locking:** `update`, `transition`, and `delete` require the latest `revision` and return `CONTACT_CONFLICT` on concurrent edits. `bulkContacts` returns ordered `{ status: 'success', result }` / `{ status: 'failed', id, error: { code, message } }` entries.
-- **Hooks & sessions:** Models support `before`/`after` hooks per operation; states support `beforeEnter`/`afterEnter` and `beforeLeave`/`afterLeave`. Create lifecycle hooks (`hooks.create.before` / `hooks.create.after`) receive `ContactCreateChanges` with non-optional required fields, while `access.create`, update hooks, and state hooks receive `ContactChanges`. `ContactSession` types `session.user` as `User & Record<string, unknown>` so custom Better Auth user fields are accessible directly. Hooks must not return `boolean` values (`before` hooks throwing `APIError` rethrow as-is, while non-`APIError` throws or `boolean` returns fail with `CONTACT_HOOK_FAILED`). Keep external side effects in `after` hooks: mutations return `hooks: { status: 'completed' | 'failed' | 'skipped', failed }` (`skipped` when no `after` hook runs or on no-op `update`/`transition`, `failed` with `onHookError` invoked when any `after` hook throws or returns a `boolean`).
+- **Hooks & sessions:** Models support `before`/`after` hooks per operation; states support `beforeEnter`/`afterEnter` and `beforeLeave`/`afterLeave`. Create lifecycle hooks (`hooks.create.before` / `hooks.create.after`) receive `ContactCreateChanges` with non-optional required fields, while `access.create`, update hooks, and state hooks receive `ContactChanges`. `ContactSession` types `session.user` as `User & Record<string, unknown>` so custom Better Auth user fields are accessible directly. Hooks must not return `boolean` values (`before` hooks throwing `APIError` rethrow as-is, while non-`APIError` throws or `boolean` returns fail with `CONTACT_HOOK_FAILED`). Keep external side effects in `after` hooks: mutations return `hooks: { status: 'completed' | 'failed' | 'skipped', failed }` (`skipped` when no `after` hook runs or on no-op `update`/`transition`, `failed` with `logger.error` logged and `onHookError` invoked with `{ model, operation, id, hook, error }` when any `after` hook throws or returns a `boolean`).
 - **Maintenance API:** `auth.api.maintainContact` is a **server-only** API for `create`, `update`, `transition`, and `delete` (`{ operation: 'create', model, data, userId?, state?, idempotencyKey? }` creates records with optional `userId`/`state`/`idempotencyKey`, evaluating `resolve` only for omitted managed fields) that bypasses `access`, `guard`, rate limits, and `input: false` restrictions while keeping validation, revision checks, and hooks.
 - **Type exports:** Key public `Contact*` types (`ContactOptions`, `ContactModel`, `ContactModelDefaults`, `ContactField`, `ContactResolveContext`, `ContactSession`, `ContactChanges`, `ContactCreateChanges`, `ContactHookStatus`, `ContactHookResult`, `ContactCreateResult`, `ContactListResult`, `ContactBulkResult`, `ContactMaintenanceBody`, etc.) are exported from `better-contact` and re-exported where applicable from `better-contact/client`.
 
@@ -157,6 +252,7 @@ await client.contact.report.create({
 
 - Retries with the same key and payload return `{ model, id, accepted: true, replayed: true }` without exposing record data or rerunning `after` hooks. Different payloads return `CONTACT_IDEMPOTENCY_CONFLICT`.
 - Authenticated callers are scoped automatically by `userId`. For anonymous protected models, provide `idempotency: { anonymousScope: async ({ headers }) => ... }` using a verified visitor ID, or disable protection with `idempotency: false`.
+- Use `rateLimitScope` (top-level, `defaults.rateLimitScope`, or per-model) to configure anonymous rate-limit bucketing independently from `idempotency.anonymousScope` (including on `idempotency: false` models). When a verified idempotency replay matches, `options.guard` (such as single-use Turnstile checks) is skipped so retries after network timeouts do not fail.
 
 ## Schema Mapping & Limits
 

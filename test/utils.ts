@@ -14,7 +14,13 @@ export async function setup<
     const I extends Record<string, unknown> = Record<string, never>,
     const DS extends Record<string, unknown> = Record<string, never>,
     const DI extends ContactModel['idempotency'] = undefined,
->(options: InferredContactOptions<F, S, I, DS, DI>, filename = ':memory:', advanced?: BetterAuthOptions['advanced']) {
+    const L extends Record<string, unknown> = Record<string, never>,
+    const DL extends ContactModel['list'] | undefined = undefined,
+>(
+    options: InferredContactOptions<F, S, I, DS, DI, L, DL>,
+    filename = ':memory:',
+    advanced?: BetterAuthOptions['advanced'],
+) {
     const fixtures = testUtils()
     const database = new DatabaseSync(filename)
     database.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')

@@ -30,9 +30,23 @@ import type {
     InferredModels,
 } from './types'
 
+export { composeGuards, hmacAnonymousScope, turnstileGuard } from './guards'
+export type { HmacAnonymousScopeOptions, TurnstileGuardOptions } from './guards'
+export { allowAllScope, contactPolicy, scopeIn } from './policy'
+export type { ContactRolePolicyOptions, ContactStaffListPolicyOptions } from './policy'
+export { defineStates, publicForm, ticketWorkflow, userInquiry, userReference } from './presets'
+export type {
+    DefinedStates,
+    PublicFormOptions,
+    TicketWorkflowOptions,
+    UserDeleteAction,
+    UserInquiryOptions,
+} from './presets'
 export { mergeModelDefaults } from './schema'
+export { contactDateHeader } from './wire'
 export type {
     ContactAccessContext,
+    ContactAnonymousScopeResolver,
     ContactBulkBody,
     ContactBulkResult,
     ContactChanges,
@@ -107,6 +121,13 @@ async function resolveActor(
     }
 }
 
+function respond<T extends object>(
+    ctx: { request?: Request | undefined; setHeader: (name: string, value: string) => void; responseHeaders: Headers },
+    value: T,
+): T {
+    return ctx.request ? contactResponse(ctx, value) : value
+}
+
 type Bound<T, B extends boolean> = T extends unknown ? (B extends true ? Omit<T, 'model'> : T) : never
 function endpointSet<M extends ContactModels, P extends string, B extends boolean>(
     service: ReturnType<typeof createService>,
@@ -133,12 +154,14 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.create(
                         ctx.context.adapter,
                         actor,
                         body(ctx.body) as ContactCreateBody<M>,
+                        false,
+                        ctx.context.logger,
                     )) as ContactCreateResult<M>,
                 )
             },
@@ -152,12 +175,13 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.read(
                         ctx.context.adapter,
                         actor,
                         body(ctx.body) as ContactTargetBody<M>,
+                        ctx.context.logger,
                     )) as ContactReadResult<M>,
                 )
             },
@@ -202,13 +226,14 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.list(
                         ctx.context.adapter,
                         actor,
                         body(ctx.body) as ContactListBody<M>,
                         ctx.context.options.advanced?.database?.generateId === 'serial',
+                        ctx.context.logger,
                     )) as ContactListResult<M>,
                 )
             },
@@ -222,13 +247,15 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.mutate(
                         ctx.context.adapter,
                         actor,
                         'update',
                         body(ctx.body) as ContactUpdateBody<M>,
+                        false,
+                        ctx.context.logger,
                     )) as ContactMutationResult<M>,
                 )
             },
@@ -242,13 +269,15 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.mutate(
                         ctx.context.adapter,
                         actor,
                         'transition',
                         body(ctx.body) as ContactTransitionBody<M>,
+                        false,
+                        ctx.context.logger,
                     )) as ContactMutationResult<M>,
                 )
             },
@@ -262,13 +291,15 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.mutate(
                         ctx.context.adapter,
                         actor,
                         'delete',
                         body(ctx.body) as ContactTargetBody<M> & { revision: number },
+                        false,
+                        ctx.context.logger,
                     )) as ContactDeleteResult,
                 )
             },
@@ -306,6 +337,8 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                                 actor,
                                 item.operation,
                                 body(item) as ContactBulkBody<M>['items'][number],
+                                false,
+                                ctx.context.logger,
                             )) as ContactMutationResult<M> | ContactDeleteResult,
                         })
                     } catch (error) {
@@ -325,7 +358,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                         })
                     }
                 }
-                return contactResponse(ctx, { results })
+                return respond(ctx, { results })
             },
         ),
         // An explicit trusted boundary. No path, client action, or request-derived bypass flag.
@@ -344,11 +377,22 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             async (ctx) => {
                 const actor = { session: null, headers: new Headers() }
                 if (ctx.body.operation === 'create') {
-                    return (await service.create(ctx.context.adapter, actor, ctx.body, true)) as ContactCreateResult<M>
+                    return (await service.create(
+                        ctx.context.adapter,
+                        actor,
+                        ctx.body,
+                        true,
+                        ctx.context.logger,
+                    )) as ContactCreateResult<M>
                 }
-                return (await service.mutate(ctx.context.adapter, actor, ctx.body.operation, ctx.body, true)) as
-                    | ContactMutationResult<M>
-                    | ContactDeleteResult
+                return (await service.mutate(
+                    ctx.context.adapter,
+                    actor,
+                    ctx.body.operation,
+                    ctx.body,
+                    true,
+                    ctx.context.logger,
+                )) as ContactMutationResult<M> | ContactDeleteResult
             },
         ),
     }
@@ -375,8 +419,10 @@ export function contact<
     const I extends Record<string, unknown> = Record<string, never>,
     const DS extends Record<string, unknown> = Record<string, never>,
     const DI extends ContactModel['idempotency'] = undefined,
->(configuration: InferredContactOptions<F, S, I, DS, DI>) {
-    type M = InferredModels<F, S, I, DS, DI>
+    const L extends Record<string, unknown> = Record<string, never>,
+    const DL extends ContactModel['list'] | undefined = undefined,
+>(configuration: InferredContactOptions<F, S, I, DS, DI, L, DL>) {
+    type M = InferredModels<F, S, I, DS, DI, L, DL>
     const raw = configuration as unknown as ContactOptions<M>
     const mergedModels = mergeModelDefaults(raw.defaults, raw.models) as M
     const options: ContactOptions<M> = { ...raw, models: mergedModels }
@@ -401,7 +447,7 @@ export function contact<
     return {
         id: 'contact',
         options: { ...configuration, models: mergedModels } as unknown as Omit<
-            InferredContactOptions<F, S, I, DS, DI>,
+            InferredContactOptions<F, S, I, DS, DI, L, DL>,
             'models'
         > & { models: M },
         schema,

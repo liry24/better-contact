@@ -5,6 +5,28 @@ import { isContactRequest, parseContactResponse } from './client-response'
 import type { contact } from './index'
 import { dateHeader } from './wire'
 
+export {
+    applyContactBulkResult,
+    buildContactListQuery,
+    createContactSubmitter,
+    mutateContactRecord,
+} from './client-helpers'
+export type {
+    ContactBulkApplyResult,
+    ContactBulkEntryResult,
+    ContactBulkItemInput,
+    ContactConflictPolicy,
+    ContactError,
+    ContactFetchResponse,
+    ContactFilterMapValue,
+    ContactFriendlyListQuery,
+    ContactFriendlyScopeTerm,
+    ContactMutateOutcome,
+    ContactSubmitter,
+    ContactSubmitterOptions,
+    NormalizedCreateResult,
+} from './client-helpers'
+export { contactDateHeader } from './wire'
 export type {
     ContactBulkBody,
     ContactBulkResult,

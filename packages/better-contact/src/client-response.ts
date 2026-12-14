@@ -1,4 +1,8 @@
 import { contactPath, dateDepthLimit, dateHeaderLimit, datePathLimit, objectValue, unsafePathKeys } from './wire'
+const missing = () =>
+    new Error(
+        'Missing contact date metadata (x-better-contact-date-paths). If calling cross-origin, ensure Access-Control-Expose-Headers includes x-better-contact-date-paths.',
+    )
 const invalid = () => new Error('Missing or invalid contact date metadata')
 function validPath(value: unknown): value is string[] {
     return (
@@ -10,27 +14,42 @@ function validPath(value: unknown): value is string[] {
 }
 
 export function isContactRequest(url: string | URL, baseURL: string | undefined): boolean {
-    const target = new URL(url, 'http://contact.invalid')
-    if (!baseURL) {
-        if (
-            typeof url !== 'string' ||
-            /^[a-zA-Z][a-zA-Z\d+.-]*:/u.test(url) ||
-            target.origin !== 'http://contact.invalid'
-        )
-            return false
-        const path = target.pathname
-        return contactPath(path) || (path.startsWith('/api/auth/') && contactPath(path.slice('/api/auth'.length)))
+    const hasOrigin =
+        typeof location !== 'undefined' && typeof location.origin === 'string' && location.origin !== 'null'
+    const origin = hasOrigin ? location.origin : 'http://contact.invalid'
+    let target: URL
+    try {
+        target = new URL(url, origin)
+    } catch {
+        return false
     }
-    const base = new URL(baseURL, 'http://contact.invalid')
-    const prefix = base.pathname.replace(/\/$/u, '')
-    return (
-        target.origin === base.origin &&
-        target.pathname.startsWith(`${prefix}/`) &&
-        contactPath(target.pathname.slice(prefix.length))
-    )
+    const pathname = target.pathname.replace(/\/$/u, '')
+    if (baseURL !== undefined && baseURL !== '') {
+        let base: URL
+        try {
+            base = new URL(baseURL, origin)
+        } catch {
+            return false
+        }
+        const prefix = base.pathname.replace(/\/$/u, '')
+        const isAbsoluteBase = /^[a-zA-Z][a-zA-Z\d+.-]*:|^\/\//u.test(baseURL)
+        if (isAbsoluteBase || hasOrigin) {
+            return (
+                target.origin === base.origin &&
+                pathname.startsWith(`${prefix}/`) &&
+                contactPath(pathname.slice(prefix.length))
+            )
+        }
+        if (typeof url === 'string' && url.startsWith('//')) return false
+        return pathname.startsWith(`${prefix}/`) && contactPath(pathname.slice(prefix.length))
+    }
+    if (target.origin !== origin) return false
+    const index = pathname.lastIndexOf('/contact/')
+    return index >= 0 && contactPath(pathname.slice(index))
 }
 export function parseContactResponse(text: string, header: string | null): unknown {
-    if (!header || header.length > dateHeaderLimit || /[^\x20-\x7e]/u.test(header)) throw invalid()
+    if (header === null || header === '') throw missing()
+    if (header.length > dateHeaderLimit || /[^\x20-\x7e]/u.test(header)) throw invalid()
     let metadata: unknown
     try {
         metadata = JSON.parse(header)
