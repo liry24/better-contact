@@ -5,7 +5,7 @@ import { APIError, createAuthEndpoint, getAuthoritativeSessionFromCtx } from 'be
 import * as z from 'zod'
 
 import { contactResponse } from './response'
-import { baseFields, buildSchema, submissionFields } from './schema'
+import { baseFields, buildSchema, mergeModelDefaults, submissionFields } from './schema'
 import { createService } from './service'
 import type {
     ContactBulkBody,
@@ -17,10 +17,12 @@ import type {
     ContactListBody,
     ContactListResult,
     ContactMaintenanceBody,
+    ContactModel,
     ContactModels,
     ContactMutationResult,
     ContactOptions,
     ContactReadResult,
+    ContactSession,
     ContactTargetBody,
     ContactTransitionBody,
     ContactUpdateBody,
@@ -28,12 +30,14 @@ import type {
     InferredModels,
 } from './types'
 
+export { mergeModelDefaults } from './schema'
 export type {
     ContactAccessContext,
     ContactBulkBody,
     ContactBulkResult,
     ContactChanges,
     ContactCreateBody,
+    ContactCreateChanges,
     ContactCreateResult,
     ContactDefinition,
     ContactDefinitions,
@@ -53,6 +57,7 @@ export type {
     ContactMaintenanceBody,
     ContactModel,
     ContactModelContext,
+    ContactModelDefaults,
     ContactModelHookContext,
     ContactModels,
     ContactMutationResult,
@@ -93,9 +98,11 @@ function typed<T>(schema: z.ZodType) {
     return z.custom<T>((value) => schema.safeParse(value).success)
 }
 
-async function resolveActor(ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0]) {
+async function resolveActor(
+    ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0],
+): Promise<{ session: ContactSession; headers: Headers }> {
     return {
-        session: await getAuthoritativeSessionFromCtx(ctx),
+        session: await getAuthoritativeSessionFromCtx<Record<string, unknown>, Record<string, unknown>>(ctx),
         headers: new Headers(ctx.headers),
     }
 }
@@ -364,11 +371,15 @@ type Intersection<U> = (U extends unknown ? (value: U) => void : never) extends 
 /** Native endpoints for both fixed-model and discriminated generic operations. */
 export function contact<
     const F extends Record<string, ContactFields>,
-    const S extends Record<string, Record<string, unknown>>,
-    const I extends Record<string, unknown>,
->(configuration: InferredContactOptions<F, S, I>) {
-    type M = InferredModels<F, S, I>
-    const options = configuration as unknown as ContactOptions<M>
+    const S extends Record<string, unknown> = Record<string, never>,
+    const I extends Record<string, unknown> = Record<string, never>,
+    const DS extends Record<string, unknown> = Record<string, never>,
+    const DI extends ContactModel['idempotency'] = undefined,
+>(configuration: InferredContactOptions<F, S, I, DS, DI>) {
+    type M = InferredModels<F, S, I, DS, DI>
+    const raw = configuration as unknown as ContactOptions<M>
+    const mergedModels = mergeModelDefaults(raw.defaults, raw.models) as M
+    const options: ContactOptions<M> = { ...raw, models: mergedModels }
     const schema = buildSchema(options.models) as {
         [K in keyof M & string as `contact_${K}`]: {
             modelName: string
@@ -389,7 +400,10 @@ export function contact<
     }
     return {
         id: 'contact',
-        options: configuration as InferredContactOptions<F, S, I> & { models: M },
+        options: { ...configuration, models: mergedModels } as unknown as Omit<
+            InferredContactOptions<F, S, I, DS, DI>,
+            'models'
+        > & { models: M },
         schema,
         endpoints: {
             ...endpointSet<M, '/contact', false>(service, '/contact', false),

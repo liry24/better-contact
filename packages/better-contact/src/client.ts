@@ -9,6 +9,7 @@ export type {
     ContactBulkBody,
     ContactBulkResult,
     ContactCreateBody,
+    ContactCreateChanges,
     ContactCreateResult,
     ContactDefinition,
     ContactDefinitions,

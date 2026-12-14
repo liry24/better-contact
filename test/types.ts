@@ -6,8 +6,14 @@ import * as v from 'valibot'
 import * as z from 'zod'
 
 import { contactClient } from '../packages/better-contact/src/client'
-import type { ContactCreateBody, ContactHookStatus, ContactListResult } from '../packages/better-contact/src/client'
+import type {
+    ContactCreateBody,
+    ContactCreateChanges as ClientContactCreateChanges,
+    ContactHookStatus,
+    ContactListResult,
+} from '../packages/better-contact/src/client'
 import { contact } from '../packages/better-contact/src/index'
+import type { ContactCreateChanges, ContactModelDefaults, ContactSession } from '../packages/better-contact/src/index'
 
 const auth = betterAuth({
     plugins: [
@@ -189,5 +195,24 @@ async function assertions() {
     await client.maintainContact({})
     // @ts-expect-error No contact maintenance HTTP path is inferred.
     await client.contact.maintain({})
+    const createdFeedback = await client.contact.feedback.create({ data: { score: '3', label: 'hi' } })
+    if (createdFeedback.data && !createdFeedback.data.replayed && createdFeedback.data.record) {
+        const resolvedRegion: string = createdFeedback.data.record.resolved
+        void resolvedRegion
+    }
+    type CreateChangesMatch = ContactCreateChanges<{
+        msg: { type: 'string' }
+        opt: { type: 'string'; required: false }
+    }>
+    const clientCreateChanges: ClientContactCreateChanges<{
+        msg: { type: 'string' }
+        opt: { type: 'string'; required: false }
+    }> = { msg: 'ok' }
+    const serverCreateChanges: CreateChangesMatch = clientCreateChanges
+    const checkDefaults: ContactModelDefaults = { states: { open: { default: true } }, idempotency: false }
+    const checkSession: ContactSession = null
+    void serverCreateChanges
+    void checkDefaults
+    void checkSession
 }
 void assertions

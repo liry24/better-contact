@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
 import { contact } from '../../packages/better-contact/src/index'
+import type { ContactJsonValue } from '../../packages/better-contact/src/index'
 import { setup } from '../utils'
 
 const key = (): string => crypto.randomUUID()
@@ -499,6 +500,138 @@ it('skips resolve on idempotency replay, excludes resolved values from fingerpri
             statusCode: 403,
             body: { code: 'REPLAY_BLOCKED', message: 'No replay' },
         })
+    } finally {
+        app.close()
+    }
+})
+
+it('normalizes JSON undefined properties for submissionFingerprint equivalence and resolved JSON fields, and skips model validate on replay', async () => {
+    let returnInvalidResolvedJson = false
+    let validateCalls = 0
+    const app = await setup({
+        models: {
+            report: {
+                fields: {
+                    payload: { type: 'json' },
+                    resolvedPayload: {
+                        type: 'json',
+                        input: false,
+                        resolve: () =>
+                            returnInvalidResolvedJson
+                                ? { bad: [undefined] }
+                                : { resolved: 1, dropped: undefined, nested: { ok: true, empty: undefined } },
+                    },
+                },
+                states: { received: { default: true } },
+                validate: {
+                    '~standard': {
+                        version: 1,
+                        vendor: 'test',
+                        validate: (candidate) => {
+                            validateCalls += 1
+                            return { value: candidate }
+                        },
+                    },
+                },
+                access: { create: () => true },
+                idempotency: { replay: () => true },
+            },
+        },
+    })
+    try {
+        const user = await app.user()
+        const idempotencyKey = key()
+        const firstPayload = {
+            a: 1,
+            b: undefined,
+            nested: { x: true, y: undefined },
+        } as unknown as { [key: string]: ContactJsonValue }
+        const differentUndefPayload = {
+            a: 1,
+            c: undefined,
+            nested: { x: true, z: undefined },
+        } as unknown as { [key: string]: ContactJsonValue }
+        const first = await app.auth.api.createContact({
+            headers: user.headers,
+            body: {
+                model: 'report',
+                data: {
+                    payload: firstPayload,
+                },
+                idempotencyKey,
+            },
+        })
+        expect(first.replayed).toBe(false)
+        if (first.replayed) throw new Error('Expected created record')
+        expect(first.record?.payload).toStrictEqual({ a: 1, nested: { x: true } })
+        expect('b' in ((first.record?.payload ?? {}) as Record<string, unknown>)).toBe(false)
+        expect(first.record?.resolvedPayload).toStrictEqual({ resolved: 1, nested: { ok: true } })
+        expect(validateCalls).toBe(1)
+
+        // Omitting the undefined properties produces the exact same submissionFingerprint and replays.
+        const replayExact = await app.auth.api.createContact({
+            headers: user.headers,
+            body: {
+                model: 'report',
+                data: {
+                    payload: { a: 1, nested: { x: true } },
+                },
+                idempotencyKey,
+            },
+        })
+        expect(replayExact).toEqual({
+            model: 'report',
+            id: first.id,
+            accepted: true,
+            replayed: true,
+        })
+
+        // Different undefined keys produce the same normalized payload and submissionFingerprint and also replay.
+        const replayDifferentUndef = await app.auth.api.createContact({
+            headers: user.headers,
+            body: {
+                model: 'report',
+                data: {
+                    payload: differentUndefPayload,
+                },
+                idempotencyKey,
+            },
+        })
+        expect(replayDifferentUndef).toEqual({
+            model: 'report',
+            id: first.id,
+            accepted: true,
+            replayed: true,
+        })
+        // Model-level validate must NOT re-run on replay.
+        expect(validateCalls).toBe(1)
+
+        // Changing a concrete value still triggers 409 CONTACT_IDEMPOTENCY_CONFLICT.
+        await expect(
+            app.auth.api.createContact({
+                headers: user.headers,
+                body: {
+                    model: 'report',
+                    data: {
+                        payload: { a: 2, nested: { x: true } },
+                    },
+                    idempotencyKey,
+                },
+            }),
+        ).rejects.toMatchObject({ statusCode: 409, body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+
+        // Invalid resolved JSON containing [undefined] fails cleanly with CONTACT_FIELDS.
+        returnInvalidResolvedJson = true
+        await expect(
+            app.auth.api.createContact({
+                headers: user.headers,
+                body: {
+                    model: 'report',
+                    data: { payload: { a: 3 } },
+                    idempotencyKey: key(),
+                },
+            }),
+        ).rejects.toMatchObject({ statusCode: 400, body: { code: 'CONTACT_FIELDS' } })
     } finally {
         app.close()
     }

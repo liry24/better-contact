@@ -8,6 +8,7 @@ import {
     checkSize,
     fail,
     filterOperators,
+    normalizeFieldValue,
     object,
     prepare,
     present,
@@ -52,6 +53,17 @@ function context<O extends ContactOperation>(
     targetState: string | null = null,
 ): ContactAccessContext & { operation: O } {
     return { ...actor, model: name, operation, record, changes, targetState }
+}
+
+async function validateModel(definition: ContactModel, candidate: Record<string, unknown>) {
+    if (!definition.validate) return
+    let outcome: Awaited<ReturnType<(typeof definition.validate)['~standard']['validate']>>
+    try {
+        outcome = await definition.validate['~standard'].validate(structuredClone(candidate))
+    } catch {
+        fail('VALIDATION', 'Contact model validation failed')
+    }
+    if (outcome.issues) fail('VALIDATION', outcome.issues[0]?.message || 'Contact model validation failed')
 }
 
 async function authorize(
@@ -317,12 +329,13 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                     targetState: state,
                 }),
             )
-            if (field.type === 'date' && typeof resolved === 'string') resolved = new Date(resolved)
+            resolved = normalizeFieldValue(field, resolved)
             if (!storageValue(field, resolved))
                 fail('FIELDS', 'Contact value is incompatible with its native storage type')
             if (resolved !== undefined) data[key] = resolved
         }
         checkSize(data, maxBytes)
+        await validateModel(definition, data)
         const entering = definition.states[state]!.hooks
         await before(
             [
@@ -429,6 +442,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             return result(body.model, definition, record, { status: 'skipped', failed: [] }, false)
         if (operation === 'update' && !Object.keys(changes).length)
             return result(body.model, definition, record, { status: 'skipped', failed: [] }, false)
+        if (operation === 'update') await validateModel(definition, { ...record, ...changes })
         const previous = record
         if (operation === 'delete') {
             await before([['delete.before', definition.hooks?.delete?.before]], { ...event, previous })

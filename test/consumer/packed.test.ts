@@ -158,8 +158,8 @@ import { verifyTransport } from './transport.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
-import { contact, type ContactResolveContext } from 'better-contact'
-import { contactClient } from 'better-contact/client'
+import { contact, mergeModelDefaults, type ContactCreateChanges, type ContactJsonValue, type ContactModelDefaults, type ContactResolveContext, type ContactSession } from 'better-contact'
+import { contactClient, type ContactCreateChanges as ClientContactCreateChanges } from 'better-contact/client'
 import { createAuthClient } from 'better-auth/client'
 import * as z from 'zod'
 import * as v from 'valibot'
@@ -220,6 +220,69 @@ if(false){
   await auth.api.createContact({body:{model:'feedback',data:{score:'4',label:'hi'}}})
 }
 database.close()
+const defaultsDb = new DatabaseSync(':memory:')
+const readCustomRole = (session: ContactSession): unknown => session?.user.customRole
+const sharedDefaults: ContactModelDefaults = {
+  idempotency: false,
+  states: { queued: { default: true }, done: {} },
+  access: { create: ({ session }) => { void readCustomRole(session); return true }, update: () => true },
+}
+const mergedDefaultsCheck = mergeModelDefaults(sharedDefaults, { note: { fields: { title: { type: 'string' } } } })
+assert.equal(mergedDefaultsCheck.note?.idempotency, false)
+type PackedCreateChanges = ContactCreateChanges<{ title: { type: 'string' }; tag: { type: 'string'; required: true; input: false } }>
+type ClientPackedCreateChanges = ClientContactCreateChanges<{ title: { type: 'string' }; tag: { type: 'string'; required: true; input: false } }>
+const packedChangesCheck: ClientPackedCreateChanges = { title: 'ok', tag: 'web' }
+const packedChangesCheck2: PackedCreateChanges = packedChangesCheck
+void packedChangesCheck2
+export const defaultsAuth = betterAuth({
+  database: defaultsDb,
+  baseURL: 'http://localhost:3000',
+  secret: 'packed-defaults-secret-more-than-thirty-two-characters',
+  logger: { disabled: true },
+  plugins: [
+    contact({
+      defaults: {
+        idempotency: false,
+        states: { queued: { default: true }, done: {} },
+        access: { create: () => true, update: () => true, transition: () => true },
+      },
+      models: {
+        issue: {
+          fields: {
+            title: { type: 'string' },
+            kind: { type: 'string', validate: z.enum(['bug', 'idea']) },
+            severity: { type: 'string', required: false },
+            payload: { type: 'json' },
+            tag: { type: 'string', required: true, input: false, resolve: ({ headers }) => headers.get('x-tag') ?? 'packed' },
+          },
+          validate: z.object({ title: z.string(), kind: z.enum(['bug', 'idea']), severity: z.string().nullable().optional(), payload: z.record(z.string(), z.unknown()), tag: z.string() }).refine((v) => v.kind !== 'bug' || !!v.severity, 'Severity required for bugs'),
+        },
+        keyed_issue: {
+          idempotency: { replay: () => true, anonymousScope: () => 'packed-keyed-scope' },
+          fields: { payload: { type: 'json' } },
+        },
+      },
+    }),
+  ],
+})
+await (await getMigrations(defaultsAuth.options)).runMigrations()
+const payloadWithUndef = { a: 1, b: undefined } as unknown as { [key: string]: ContactJsonValue }
+const issueCreated = await defaultsAuth.api.createContact({ body: { model: 'issue', data: { title: 'Works', kind: 'idea', payload: payloadWithUndef } } })
+if (issueCreated.model !== 'issue' || issueCreated.replayed || !issueCreated.record) throw new Error('Expected issue record')
+assert.equal(issueCreated.record.state, 'queued')
+assert.equal(issueCreated.record.tag, 'packed')
+assert.deepEqual(issueCreated.record.payload, { a: 1 })
+assert.equal('b' in (issueCreated.record.payload as Record<string, unknown>), false)
+await assert.rejects(
+  () => defaultsAuth.api.updateContact({ body: { model: 'issue', id: issueCreated.id, revision: issueCreated.record!.revision, data: { kind: 'bug' } } }),
+  (err: unknown) => (err as { body?: { code?: string; message?: string } })?.body?.code === 'CONTACT_VALIDATION',
+)
+const keyedKey = crypto.randomUUID()
+const keyedFirst = await defaultsAuth.api.createContact({ body: { model: 'keyed_issue', data: { payload: payloadWithUndef }, idempotencyKey: keyedKey } })
+const keyedReplay = await defaultsAuth.api.createContact({ body: { model: 'keyed_issue', data: { payload: { a: 1 } }, idempotencyKey: keyedKey } })
+assert.equal(keyedReplay.replayed, true)
+assert.equal(keyedReplay.id, keyedFirst.id)
+defaultsDb.close()
 const transportDatabase = new DatabaseSync(':memory:')
 try { await verifyTransport(transportDatabase) } finally { transportDatabase.close() }
 `,
@@ -227,12 +290,21 @@ try { await verifyTransport(transportDatabase) } finally { transportDatabase.clo
             await writeFile(
                 join(consumer, 'client.ts'),
                 `import {createAuthClient} from 'better-auth/client'
-import {contactClient, type ContactBulkResult, type ContactHookStatus, type ContactListResult} from 'better-contact/client'
-import type {auth, plugin} from './consumer.ts'
+import {contactClient, type ContactBulkResult, type ContactCreateChanges, type ContactHookStatus, type ContactListResult} from 'better-contact/client'
+import type {auth, defaultsAuth, plugin} from './consumer.ts'
 export const client=createAuthClient({plugins:[contactClient<typeof auth>()]})
+export const defaultsClient=createAuthClient({plugins:[contactClient<typeof defaultsAuth>()]})
 type ReadonlyTupleAuth = { options: { plugins?: readonly [typeof plugin] | undefined } }
 export const readonlyClient=createAuthClient({plugins:[contactClient<ReadonlyTupleAuth>()]})
 export const unparameterizedClient=createAuthClient({plugins:[contactClient()]})
+void defaultsClient.contact.issue.create({data:{title:'ok',kind:'idea',payload:{ok:true}}})
+void defaultsClient.contact.issue.transition({id:'x',revision:0,state:'done'})
+const checkClientCreateChanges: ContactCreateChanges<{ title: { type: 'string' } }> = { title: 'ok' }
+void checkClientCreateChanges
+// @ts-expect-error inherited defaults.idempotency: false rejects idempotencyKey
+void defaultsClient.contact.issue.create({data:{title:'ok',kind:'idea',payload:{ok:true}},idempotencyKey:'no'})
+// @ts-expect-error inherited defaults.states only permits queued or done
+void defaultsClient.contact.issue.transition({id:'x',revision:0,state:'closed'})
 void client.contact.create({model:'feedback',data:{score:'4',label:'hi'},idempotencyKey:crypto.randomUUID()}).then(({data})=>{
   if(data && !data.replayed && data.record){ const n:number=data.record.score; const r:string=data.record.resolved; const s:ContactHookStatus=data.hooks.status; void n; void r; void s
     // @ts-expect-error output is a number

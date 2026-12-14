@@ -1,8 +1,22 @@
+import { DatabaseSync } from 'node:sqlite'
+
+import { betterAuth } from 'better-auth'
+import { getMigrations } from 'better-auth/db/migration'
+import { testUtils } from 'better-auth/plugins'
 import * as v from 'valibot'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import type { ContactHookContext, ContactModels, ContactResolveContext } from '../../packages/better-contact/src/index'
+import { contact } from '../../packages/better-contact/src/index'
+import type {
+    ContactAccessContext,
+    ContactCreateChanges,
+    ContactHookContext,
+    ContactModel,
+    ContactModels,
+    ContactResolveContext,
+    ContactSession,
+} from '../../packages/better-contact/src/index'
 import { setup } from '../utils'
 
 const cleanups: (() => void)[] = []
@@ -897,4 +911,414 @@ it('supports createsPerMinute: false while preserving guard and scopes anonymous
     await expect(
         unkeyedScopeApp.auth.api.createContact({ body: { model: 'feedback', data: { text: 'u2' } } }),
     ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+})
+
+it('runs model-level cross-field validate on create and merged updates only, in lifecycle order', async () => {
+    const order: string[] = []
+    let validateCalls = 0
+    let throwValidator = false
+
+    const crossFieldSchema: NonNullable<ContactModel['validate']> = {
+        '~standard': {
+            version: 1,
+            vendor: 'test',
+            validate: async (value) => {
+                validateCalls += 1
+                order.push('validate')
+                if (throwValidator) throw new Error('boom inside validator')
+                const data = value as { kind?: unknown; severity?: unknown; clientTag?: unknown }
+                if (data.clientTag !== 'verified-tag') {
+                    return { issues: [{ message: 'Resolved tag must be verified-tag' }] }
+                }
+                if (data.kind === 'bug' && (data.severity === null || data.severity === undefined)) {
+                    return { issues: [{ message: 'Bug reports require severity' }] }
+                }
+                return { value }
+            },
+        },
+    }
+
+    const severitySchema = z.enum(['bug', 'idea'])
+    const createBeforeChanges: ContactCreateChanges<{
+        kind: { type: 'string'; validate: typeof severitySchema }
+        severity: { type: 'string'; required: false }
+        title: { type: 'string' }
+        clientTag: { type: 'string'; input: false }
+    }>[] = []
+
+    const app = await setup({
+        models: {
+            ticket: {
+                idempotency: false as const,
+                states: {
+                    received: {
+                        default: true,
+                        hooks: {
+                            beforeEnter: () => {
+                                order.push('beforeEnter')
+                            },
+                        },
+                    },
+                    closed: {},
+                },
+                fields: {
+                    kind: { type: 'string', validate: severitySchema },
+                    severity: { type: 'string', required: false },
+                    title: { type: 'string' },
+                    clientTag: {
+                        type: 'string',
+                        input: false,
+                        resolve: ({ headers }: ContactResolveContext) => {
+                            order.push('resolve')
+                            return headers.get('x-client-tag') ?? 'verified-tag'
+                        },
+                    },
+                },
+                validate: crossFieldSchema,
+                access: {
+                    create: allow,
+                    read: allow,
+                    update: allow,
+                    transition: allow,
+                    delete: allow,
+                },
+                hooks: {
+                    create: {
+                        before: ({ changes }) => {
+                            createBeforeChanges.push(changes)
+                            order.push('create.before')
+                        },
+                        after: () => {
+                            order.push('create.after')
+                        },
+                    },
+                    update: {
+                        before: () => {
+                            order.push('update.before')
+                        },
+                    },
+                },
+            },
+        },
+    })
+    cleanups.push(app.close)
+    const user = await app.user()
+
+    // Failed create: resolve runs before validate; validate rejects before hooks or DB writes.
+    await expect(
+        app.auth.api.createContact({
+            headers: new Headers([...user.headers.entries(), ['x-client-tag', 'wrong']]),
+            body: { model: 'ticket', data: { kind: 'idea', title: 'Need dark mode' } },
+        }),
+    ).rejects.toMatchObject({
+        statusCode: 400,
+        body: { code: 'CONTACT_VALIDATION', message: 'Resolved tag must be verified-tag' },
+    })
+    expect(order).toEqual(['resolve', 'validate'])
+    expect(app.database.prepare('SELECT count(*) AS total FROM contact_ticket').get()?.total).toBe(0)
+
+    // Throwing validator converts to CONTACT_VALIDATION instead of 500.
+    throwValidator = true
+    order.length = 0
+    await expect(
+        app.auth.api.createContact({
+            headers: user.headers,
+            body: { model: 'ticket', data: { kind: 'idea', title: 'Need dark mode' } },
+        }),
+    ).rejects.toMatchObject({
+        statusCode: 400,
+        body: { code: 'CONTACT_VALIDATION', message: 'Contact model validation failed' },
+    })
+    throwValidator = false
+
+    // Successful create verifies lifecycle order and ContactCreateChanges contains resolved clientTag.
+    order.length = 0
+    const created = await app.auth.api.createContact({
+        headers: user.headers,
+        body: { model: 'ticket', data: { kind: 'idea', title: 'Need dark mode' } },
+    })
+    if (created.replayed || !created.record) throw new Error('Expected created record')
+    expect(order).toEqual(['resolve', 'validate', 'create.before', 'beforeEnter', 'create.after'])
+    expect(createBeforeChanges).toEqual([
+        {
+            kind: 'idea',
+            title: 'Need dark mode',
+            clientTag: 'verified-tag',
+        },
+    ])
+
+    // Partial update validates merged { ...record, ...changes }: changing kind -> 'bug' without severity fails.
+    const callsBeforeFailedUpdate = validateCalls
+    order.length = 0
+    await expect(
+        app.auth.api.updateContact({
+            headers: user.headers,
+            body: { model: 'ticket', id: created.id, revision: created.record.revision, data: { kind: 'bug' } },
+        }),
+    ).rejects.toMatchObject({
+        statusCode: 400,
+        body: { code: 'CONTACT_VALIDATION', message: 'Bug reports require severity' },
+    })
+    expect(validateCalls).toBe(callsBeforeFailedUpdate + 1)
+    expect(order).toEqual(['validate'])
+
+    // Partial update supplying severity with kind -> 'bug' passes against merged candidate.
+    order.length = 0
+    const updated = await app.auth.api.updateContact({
+        headers: user.headers,
+        body: {
+            model: 'ticket',
+            id: created.id,
+            revision: created.record.revision,
+            data: { kind: 'bug', severity: 'high' },
+        },
+    })
+    expect(updated.record).toMatchObject({ kind: 'bug', severity: 'high', title: 'Need dark mode' })
+    expect(order).toEqual(['validate', 'update.before'])
+    if (!updated.record) throw new Error('Expected updated record')
+
+    // Partial update updating title alone keeps existing severity ('high') and passes cross-field validation.
+    const titleOnly = await app.auth.api.updateContact({
+        headers: user.headers,
+        body: { model: 'ticket', id: created.id, revision: updated.record.revision, data: { title: 'Updated bug' } },
+    })
+    expect(titleOnly.record).toMatchObject({ kind: 'bug', severity: 'high', title: 'Updated bug' })
+    if (!titleOnly.record) throw new Error('Expected updated record')
+
+    // No-op empty update short-circuits before model validation.
+    const callsBeforeNoop = validateCalls
+    await app.auth.api.updateContact({
+        headers: user.headers,
+        body: { model: 'ticket', id: created.id, revision: titleOnly.record.revision, data: {} },
+    })
+    expect(validateCalls).toBe(callsBeforeNoop)
+
+    // maintainContact update runs model validation against merged state as well.
+    await expect(
+        app.auth.api.maintainContact({
+            body: {
+                operation: 'update',
+                model: 'ticket',
+                id: created.id,
+                revision: titleOnly.record.revision,
+                data: { severity: null },
+            },
+        }),
+    ).rejects.toMatchObject({
+        statusCode: 400,
+        body: { code: 'CONTACT_VALIDATION', message: 'Bug reports require severity' },
+    })
+    expect(validateCalls).toBe(callsBeforeNoop + 1)
+
+    // transition and delete must NOT invoke model validation.
+    const callsBeforeTransitionAndDelete = validateCalls
+    const transitioned = await app.auth.api.transitionContact({
+        headers: user.headers,
+        body: { model: 'ticket', id: created.id, revision: titleOnly.record.revision, state: 'closed' },
+    })
+    if (!transitioned.record) throw new Error('Expected transitioned record')
+    await app.auth.api.deleteContact({
+        headers: user.headers,
+        body: { model: 'ticket', id: created.id, revision: transitioned.record.revision },
+    })
+    expect(validateCalls).toBe(callsBeforeTransitionAndDelete)
+})
+
+const readRole = (session: ContactSession) => {
+    if (!session) return undefined
+    const role = session.user.role
+    return typeof role === 'string' ? role : undefined
+}
+
+it('inherits shared model defaults, supports overrides, and reads custom ContactSession user fields without casts', async () => {
+    const database = new DatabaseSync(':memory:')
+    cleanups.push(() => {
+        if (database.isOpen) database.close()
+    })
+    database.exec('PRAGMA foreign_keys = ON;')
+    const hookEvents: string[] = []
+    const sessionRolesSeen: (string | undefined)[] = []
+    const fixtures = testUtils()
+    const auth = betterAuth({
+        database,
+        baseURL: 'http://localhost:3000',
+        secret: 'test-contact-secret-at-least-thirty-two-characters',
+        user: {
+            additionalFields: {
+                role: { type: 'string', required: false, defaultValue: 'member' },
+            },
+        },
+        plugins: [
+            contact({
+                defaults: {
+                    idempotency: false,
+                    states: {
+                        received: { default: true },
+                        done: {},
+                    },
+                    schema: {
+                        fields: {
+                            userId: { references: { model: 'user', field: 'id', onDelete: 'cascade' } },
+                        },
+                    },
+                    list: {
+                        filters: ['state'],
+                        orderBy: ['createdAt'],
+                        count: true,
+                    },
+                    access: {
+                        create: ({ session }) => {
+                            const role = readRole(session)
+                            sessionRolesSeen.push(role)
+                            return role === 'member' || role === 'moderator'
+                        },
+                        read: allow,
+                        list: ({ session }) => (readRole(session) === 'moderator' ? { where: [] } : false),
+                        transition: ({ session }) => readRole(session) === 'moderator',
+                    },
+                    hooks: {
+                        create: {
+                            before: ({ model }) => {
+                                hookEvents.push(`default.create.before:${model}`)
+                            },
+                            after: ({ model }) => {
+                                hookEvents.push(`default.create.after:${model}`)
+                            },
+                        },
+                    },
+                },
+                models: {
+                    bug_report: {
+                        fields: {
+                            title: { type: 'string' },
+                            clientTag: {
+                                type: 'string',
+                                input: false,
+                                resolve: ({ headers }) => headers.get('x-client-tag') ?? 'default-tag',
+                            },
+                        },
+                    },
+                    feature_request: {
+                        idempotency: { replay: () => true },
+                        states: {
+                            open: { default: true },
+                            planned: {},
+                        },
+                        fields: {
+                            title: { type: 'string' },
+                        },
+                        access: {
+                            create: ({ session }: ContactAccessContext) => {
+                                const role = readRole(session)
+                                sessionRolesSeen.push(role)
+                                return role === 'moderator'
+                            },
+                        },
+                        hooks: {
+                            create: {
+                                before: ({ model }: ContactHookContext) => {
+                                    hookEvents.push(`override.create.before:${model}`)
+                                },
+                            },
+                        },
+                    },
+                },
+            }),
+            {
+                ...fixtures,
+                init: (context: Parameters<typeof fixtures.init>[0]) => {
+                    const initialized = fixtures.init(context)
+                    return { ...initialized, options: initialized.options ?? {} }
+                },
+            },
+        ],
+        logger: { disabled: true },
+    })
+    await (await getMigrations(auth.options)).runMigrations()
+
+    const { test } = await auth.$context
+    const memberUser = await test.saveUser(
+        test.createUser({ name: 'Member', email: 'member@example.com', role: 'member' }),
+    )
+    const modUser = await test.saveUser(
+        test.createUser({ name: 'Moderator', email: 'mod@example.com', role: 'moderator' }),
+    )
+    const memberLogin = await test.login({ userId: memberUser.id })
+    memberLogin.headers.set('origin', 'http://localhost:3000')
+    const modLogin = await test.login({ userId: modUser.id })
+    modLogin.headers.set('origin', 'http://localhost:3000')
+
+    // bug_report inherits defaults.idempotency: false, defaults.states, defaults.access, defaults.hooks, and contextual resolve.
+    const bug = await auth.api.createContact({
+        headers: new Headers([...memberLogin.headers.entries(), ['x-client-tag', 'web-v2']]),
+        body: { model: 'bug_report', data: { title: 'Button clipped' } },
+    })
+    if (bug.replayed || !bug.record) throw new Error('Expected created bug_report')
+    expect(bug.record).toMatchObject({
+        title: 'Button clipped',
+        clientTag: 'web-v2',
+        state: 'received',
+    })
+    expect(sessionRolesSeen).toEqual(['member'])
+
+    // Member cannot list (defaults.access.list), moderator can list and see count from defaults.list.
+    await expect(
+        auth.api.listContacts({ headers: memberLogin.headers, body: { model: 'bug_report' } }),
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_ACCESS_DENIED' } })
+    const modList = await auth.api.listContacts({
+        headers: modLogin.headers,
+        body: { model: 'bug_report', count: true, filters: [{ field: 'state', value: 'received' }] },
+    })
+    expect(modList.count).toBe(1)
+    expect(modList.records).toHaveLength(1)
+
+    // feature_request overrides idempotency, states, access.create, and hooks.create.before while keeping hooks.create.after.
+    await expect(
+        auth.api.createContact({
+            headers: memberLogin.headers,
+            body: {
+                model: 'feature_request',
+                data: { title: 'Add shortcuts' },
+                idempotencyKey: 'feature-req-key-0001',
+            },
+        }),
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_ACCESS_DENIED' } })
+
+    const feature = await auth.api.createContact({
+        headers: modLogin.headers,
+        body: {
+            model: 'feature_request',
+            data: { title: 'Add shortcuts' },
+            idempotencyKey: 'feature-req-key-0001',
+        },
+    })
+    if (feature.replayed || !feature.record) throw new Error('Expected created feature_request')
+    expect(feature.record).toMatchObject({ title: 'Add shortcuts', state: 'open' })
+    expect(hookEvents).toEqual([
+        'default.create.before:bug_report',
+        'default.create.after:bug_report',
+        'override.create.before:feature_request',
+        'default.create.after:feature_request',
+    ])
+
+    // Transition validates per-model states (bug_report -> done works; feature_request -> done fails, -> planned works).
+    await auth.api.transitionContact({
+        headers: modLogin.headers,
+        body: { model: 'bug_report', id: bug.id, revision: bug.record.revision, state: 'done' },
+    })
+    await expect(
+        auth.api.transitionContact({
+            headers: modLogin.headers,
+            body: {
+                model: 'feature_request',
+                id: feature.id,
+                revision: feature.record.revision,
+                state: 'done' as 'open',
+            },
+        }),
+    ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
+    await auth.api.transitionContact({
+        headers: modLogin.headers,
+        body: { model: 'feature_request', id: feature.id, revision: feature.record.revision, state: 'planned' },
+    })
 })

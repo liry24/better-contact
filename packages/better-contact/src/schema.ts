@@ -1,10 +1,18 @@
 /* oxlint-disable no-await-in-loop -- Field validation/default/transform order is deterministic. */
 import type { DBFieldAttribute, DBPrimitive } from '@better-auth/core/db'
 import { toKebabCase } from '@better-auth/core/utils/string'
+import type { StandardSchemaV1 } from '@standard-schema/spec'
 import type { BetterAuthPlugin } from 'better-auth'
 import { APIError } from 'better-auth/api'
 
-import type { ContactFields, ContactModels, StoredRecord } from './types'
+import type {
+    ContactFields,
+    ContactModel,
+    ContactModelDefaults,
+    ContactModels,
+    ContactOperation,
+    StoredRecord,
+} from './types'
 
 export function fail(
     code: string,
@@ -85,6 +93,112 @@ export function modelFields(definition: ContactModels[string]): ContactFields {
     }
 }
 
+const operations: readonly ContactOperation[] = ['create', 'read', 'update', 'transition', 'delete', 'list']
+
+function isStandardSchema(value: unknown): value is StandardSchemaV1 {
+    if ((typeof value !== 'object' && typeof value !== 'function') || value === null || !('~standard' in value))
+        return false
+    const standard: unknown = value['~standard']
+    return (
+        typeof standard === 'object' &&
+        standard !== null &&
+        'version' in standard &&
+        standard.version === 1 &&
+        'validate' in standard &&
+        typeof standard.validate === 'function'
+    )
+}
+
+export function mergeModelDefaults(
+    defaults: ContactModelDefaults | undefined,
+    models: Record<string, Omit<ContactModel, 'states'> & { states?: ContactModel['states'] }>,
+): ContactModels {
+    if (defaults !== undefined) {
+        if (!object(defaults)) throw new Error('Unsupported contact defaults configuration')
+        if (defaults.schema !== undefined) {
+            if (!object(defaults.schema)) throw new Error('Unsupported contact defaults.schema configuration')
+            if ('modelName' in defaults.schema && defaults.schema.modelName !== undefined)
+                throw new Error('Contact defaults.schema cannot specify modelName')
+            if (Object.keys(defaults.schema).some((key) => key !== 'fields' && key !== 'modelName'))
+                throw new Error('Unsupported contact defaults.schema configuration')
+        }
+        if (defaults.states !== undefined && !object(defaults.states))
+            throw new Error('Unsupported contact defaults.states configuration')
+        if (defaults.list !== undefined && !object(defaults.list))
+            throw new Error('Unsupported contact defaults.list configuration')
+        if (defaults.access !== undefined && !object(defaults.access))
+            throw new Error('Unsupported contact defaults.access configuration')
+        if (defaults.hooks !== undefined && !object(defaults.hooks))
+            throw new Error('Unsupported contact defaults.hooks configuration')
+    }
+    if (!object(models)) throw new Error('Contact models must be an object')
+    const merged: ContactModels = {}
+    for (const [name, model] of Object.entries(models)) {
+        if (!object(model)) throw new Error(`Unsupported contact model configuration: ${name}`)
+        if (model.schema !== undefined && !object(model.schema))
+            throw new Error(`Unsupported contact schema configuration: ${name}`)
+        if (model.list !== undefined && !object(model.list))
+            throw new Error(`Unsupported contact list configuration: ${name}`)
+        const states =
+            model.states !== undefined
+                ? model.states
+                : defaults?.states !== undefined && object(defaults.states)
+                  ? { ...defaults.states }
+                  : defaults?.states
+        const idempotency = model.idempotency !== undefined ? model.idempotency : defaults?.idempotency
+        let schema = model.schema
+        if (defaults?.schema !== undefined) {
+            const schemaFields =
+                defaults.schema.fields || model.schema?.fields
+                    ? { ...defaults.schema.fields, ...model.schema?.fields }
+                    : undefined
+            schema = {
+                ...(model.schema?.modelName !== undefined ? { modelName: model.schema.modelName } : {}),
+                ...(schemaFields !== undefined ? { fields: schemaFields } : {}),
+            }
+        }
+        const list =
+            defaults?.list !== undefined
+                ? model.list !== undefined
+                    ? { ...defaults.list, ...model.list }
+                    : { ...defaults.list }
+                : model.list
+        const access =
+            defaults?.access !== undefined
+                ? model.access !== undefined
+                    ? { ...defaults.access, ...model.access }
+                    : { ...defaults.access }
+                : model.access
+        let hooks = model.hooks
+        if (defaults?.hooks !== undefined) {
+            const mergedHooks: NonNullable<ContactModel['hooks']> = {}
+            for (const op of operations) {
+                const defaultOp = defaults.hooks[op]
+                const modelOp = model.hooks?.[op]
+                if (!defaultOp && !modelOp) continue
+                const beforeHook = modelOp?.before ?? defaultOp?.before
+                const afterHook = modelOp?.after ?? defaultOp?.after
+                mergedHooks[op] = {
+                    ...(beforeHook !== undefined ? { before: beforeHook } : {}),
+                    ...(afterHook !== undefined ? { after: afterHook } : {}),
+                }
+            }
+            hooks = mergedHooks
+        }
+        merged[name] = {
+            ...model,
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Missing states are rejected cleanly in buildSchema.
+            states: states as ContactModel['states'],
+            ...(schema !== undefined ? { schema } : {}),
+            ...(list !== undefined ? { list } : {}),
+            ...(idempotency !== undefined ? { idempotency } : {}),
+            ...(access !== undefined ? { access } : {}),
+            ...(hooks !== undefined ? { hooks } : {}),
+        }
+    }
+    return merged
+}
+
 export function buildSchema(models: ContactModels) {
     const schema: NonNullable<BetterAuthPlugin['schema']> = {}
     const tables = new Set(['user', 'session', 'account', 'verification'])
@@ -123,12 +237,17 @@ export function buildSchema(models: ContactModels) {
         )
             throw new Error(`Unsafe contact model: ${model}`)
         namespaces.add(namespace)
+        if (!definition.states || !object(definition.states))
+            throw new Error(`Contact ${model} requires at least one state`)
         const states = Object.entries(definition.states)
+        if (!states.length) throw new Error(`Contact ${model} requires at least one state`)
         if (states.filter(([, value]) => value.default === true).length !== 1)
             throw new Error(`Contact ${model} requires exactly one default state`)
         for (const [key] of states)
             if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(key) || reserved.has(key.toLowerCase()))
                 throw new Error(`Unsafe contact state: ${key}`)
+        if (definition.validate !== undefined && !isStandardSchema(definition.validate))
+            throw new Error(`Unsupported contact validate configuration: ${model}`)
         const modelName = definition.schema?.modelName ?? tableName(model)
         if (!/^[a-zA-Z][a-zA-Z0-9_]{0,47}$/u.test(modelName) || tables.has(normalized(modelName)))
             throw new Error(`Unsafe or colliding contact table: ${modelName}`)
@@ -218,23 +337,83 @@ export function object(value: unknown): value is Record<string, unknown> {
 
 const maxJsonDepth = 20
 const maxJsonNodes = 10_000
-function jsonValue(value: unknown, seen = new Set<object>(), depth = 0, budget = { count: 0 }): boolean {
-    if (depth > maxJsonDepth || ++budget.count > maxJsonNodes) return false
-    if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
-    if (typeof value === 'number') return Number.isFinite(value)
-    if (typeof value !== 'object' || seen.has(value)) return false
+const forbiddenJsonKeys = new Set(['__proto__', 'prototype', 'constructor'])
+function normalizeJsonValue(
+    value: unknown,
+    seen = new Set<object>(),
+    depth = 0,
+    budget = { count: 0 },
+): { ok: true; value: unknown } | { ok: false } {
+    if (depth > maxJsonDepth || ++budget.count > maxJsonNodes) return { ok: false }
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return { ok: true, value }
+    if (typeof value === 'number') return Number.isFinite(value) ? { ok: true, value } : { ok: false }
+    if (typeof value !== 'object' || seen.has(value)) return { ok: false }
     seen.add(value)
-    let valid = false
-    if (Array.isArray(value))
-        valid =
-            Reflect.ownKeys(value).length === value.length + 1 &&
-            Array.from(value).every((item) => jsonValue(item, seen, depth + 1, budget))
-    else if (object(value))
-        valid =
-            Reflect.ownKeys(value).length === Object.keys(value).length &&
-            Object.values(value).every((item) => jsonValue(item, seen, depth + 1, budget))
+    if (Array.isArray(value)) {
+        if (Reflect.ownKeys(value).length !== value.length + 1) {
+            seen.delete(value)
+            return { ok: false }
+        }
+        const out: unknown[] = []
+        for (let index = 0; index < value.length; index++) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+            if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+                seen.delete(value)
+                return { ok: false }
+            }
+            const child = normalizeJsonValue(descriptor.value, seen, depth + 1, budget)
+            if (!child.ok) {
+                seen.delete(value)
+                return { ok: false }
+            }
+            out.push(child.value)
+        }
+        seen.delete(value)
+        return { ok: true, value: out }
+    }
+    if (object(value)) {
+        const out: Record<string, unknown> = {}
+        for (const key of Reflect.ownKeys(value)) {
+            if (typeof key !== 'string' || forbiddenJsonKeys.has(key)) {
+                seen.delete(value)
+                return { ok: false }
+            }
+            const descriptor = Object.getOwnPropertyDescriptor(value, key)
+            if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+                seen.delete(value)
+                return { ok: false }
+            }
+            if (descriptor.value === undefined) {
+                if (++budget.count > maxJsonNodes) {
+                    seen.delete(value)
+                    return { ok: false }
+                }
+                continue
+            }
+            const child = normalizeJsonValue(descriptor.value, seen, depth + 1, budget)
+            if (!child.ok) {
+                seen.delete(value)
+                return { ok: false }
+            }
+            out[key] = child.value
+        }
+        seen.delete(value)
+        return { ok: true, value: out }
+    }
     seen.delete(value)
-    return valid
+    return { ok: false }
+}
+
+export function normalizeFieldValue(field: DBFieldAttribute, value: unknown): unknown {
+    let next = field.type === 'date' && typeof value === 'string' ? new Date(value) : value
+    if (field.type === 'json' && next !== null && next !== undefined && !field.transform?.input) {
+        if (!Array.isArray(next) && !object(next))
+            fail('FIELDS', 'Contact value is incompatible with its native storage type')
+        const result = normalizeJsonValue(next)
+        if (!result.ok) fail('FIELDS', 'Contact value is incompatible with its native storage type')
+        next = result.value
+    }
+    return next
 }
 
 export function storageValue(field: DBFieldAttribute, value: unknown): boolean {
@@ -257,7 +436,7 @@ export function storageValue(field: DBFieldAttribute, value: unknown): boolean {
                 Array.from(value).every((item) => typeof item === 'number' && Number.isFinite(item))
             )
         case 'json':
-            return (Array.isArray(value) || object(value)) && jsonValue(value)
+            return (Array.isArray(value) || object(value)) && normalizeJsonValue(value).ok
         default:
             return false
     }
@@ -319,7 +498,7 @@ export async function prepare(
                 fail('VALIDATION', 'Contact field validation failed')
             }
         }
-        if (field.type === 'date' && typeof value === 'string') value = new Date(value)
+        value = normalizeFieldValue(field, value)
         if (!storageValue(field, value) || (generated && value === undefined))
             fail('FIELDS', 'Contact value is incompatible with its native storage type')
         if (value !== undefined) result[key] = value

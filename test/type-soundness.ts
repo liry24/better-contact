@@ -4,14 +4,21 @@ import * as v from 'valibot'
 import * as z from 'zod'
 
 import { contactClient } from '../packages/better-contact/src/client'
+import type { ContactCreateChanges as ClientContactCreateChanges } from '../packages/better-contact/src/client'
 import { contact } from '../packages/better-contact/src/index'
 import type {
     ContactCreateBody,
+    ContactCreateChanges,
+    ContactHook,
     ContactHookStatus,
     ContactInput,
     ContactJsonValue,
+    ContactListPolicy,
+    ContactModelDefaults,
+    ContactPolicy,
     ContactRecord,
     ContactResolveContext,
+    ContactSession,
 } from '../packages/better-contact/src/index'
 
 type IsAny<T> = 0 extends 1 & T ? true : false
@@ -86,6 +93,11 @@ const auth = betterAuth({
                             assertType<Equal<typeof event.changes.kind, 'bug' | 'idea' | undefined>>()
                             assertType<Equal<typeof event.changes.occurredAt, Date | null | undefined>>()
                             assertType<Equal<IsAny<typeof event.changes>, false>>()
+                            if (event.session) {
+                                const customRole = event.session.user.role
+                                assertType<Equal<typeof customRole, unknown>>()
+                                assertType<Equal<IsAny<typeof customRole>, false>>()
+                            }
                             // @ts-expect-error Input validation has already produced a native number.
                             const wrong: string = event.changes.score
                             // @ts-expect-error Another model's field is absent.
@@ -109,10 +121,29 @@ const auth = betterAuth({
                                 assertType<Equal<typeof event.targetState, 'received' | 'reviewed' | null>>()
                             },
                         },
+                        update: {
+                            before(event) {
+                                assertType<Equal<typeof event.changes.message, string | undefined>>()
+                                assertType<Equal<typeof event.changes.score, number | undefined>>()
+                            },
+                        },
                         create: {
+                            before(event) {
+                                assertType<Equal<IsAny<typeof event.changes>, false>>()
+                                assertType<Equal<typeof event.changes.message, string>>()
+                                assertType<Equal<typeof event.changes.score, number>>()
+                                assertType<Equal<typeof event.changes.kind, 'bug' | 'idea'>>()
+                                assertType<Equal<typeof event.changes.resolvedSource, string>>()
+                                assertType<Equal<typeof event.changes.meta, { tag: string } | null | undefined>>()
+                                // @ts-expect-error Required create hook changes cannot be undefined.
+                                const badScore: undefined = event.changes.score
+                                void badScore
+                            },
                             after: async (event): Promise<void> => {
                                 assertType<Equal<IsAny<typeof event>, false>>()
                                 assertType<Equal<IsAny<typeof event.record>, false>>()
+                                assertType<Equal<typeof event.changes.message, string>>()
+                                assertType<Equal<typeof event.changes.resolvedSource, string>>()
                                 if (!event.record) return
                                 assertType<Equal<typeof event.record.message, string>>()
                                 assertType<Equal<typeof event.record.score, number>>()
@@ -347,3 +378,159 @@ async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
     await client.contact.inquiry.create({ data: { question: 'hello' } })
 }
 void contracts
+
+// Ergonomic alignment assertions: ContactSession, ContactCreateChanges, model validate, defaults, and contextual resolve.
+assertType<
+    Equal<ContactCreateChanges<{ a: { type: 'string' } }>, ClientContactCreateChanges<{ a: { type: 'string' } }>>
+>()
+const verifySession: ContactSession = {
+    user: {
+        id: 'u1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        email: 'u@example.com',
+        emailVerified: true,
+        name: 'User',
+        role: 'moderator',
+    },
+    session: {
+        id: 's1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        userId: 'u1',
+        expiresAt: new Date(),
+        token: 'tok',
+    },
+}
+if (verifySession) {
+    const customFlag: unknown = verifySession.user.customFlag
+    assertType<Equal<IsAny<typeof customFlag>, false>>()
+}
+
+const sharedPolicy: ContactPolicy = ({ session }) => !!session
+const sharedListPolicy: ContactListPolicy = ({ session }) => (session ? { where: [] } : false)
+const sharedHook: ContactHook = ({ model, operation }) => {
+    void model
+    void operation
+}
+const sharedDefaults: ContactModelDefaults = {
+    states: { queued: { default: true }, done: {} },
+    idempotency: false,
+    schema: { fields: { userId: { references: { model: 'user', field: 'id' } } } },
+    list: { filters: ['state'], orderBy: ['createdAt'], count: true },
+    access: { create: sharedPolicy, list: sharedListPolicy },
+    hooks: { create: { before: sharedHook, after: sharedHook } },
+}
+void sharedDefaults
+
+const defaultsAuth = betterAuth({
+    plugins: [
+        contact({
+            defaults: {
+                states: { queued: { default: true }, done: {} },
+                idempotency: false,
+                schema: { fields: { userId: { references: { model: 'user', field: 'id' } } } },
+                list: { filters: ['state'], orderBy: ['createdAt'], count: true },
+                access: {
+                    create: sharedPolicy,
+                    list: sharedListPolicy,
+                    transition: ({ model, operation, targetState }) => {
+                        assertType<Equal<typeof model, string>>()
+                        assertType<Equal<typeof operation, 'transition'>>()
+                        assertType<Equal<IsAny<typeof model>, false>>()
+                        void targetState
+                        return true
+                    },
+                },
+                hooks: {
+                    create: {
+                        before: ({ model, operation, changes }) => {
+                            assertType<Equal<typeof model, string>>()
+                            assertType<Equal<typeof operation, 'create'>>()
+                            assertType<Equal<IsAny<typeof changes>, false>>()
+                        },
+                        after: sharedHook,
+                    },
+                },
+            },
+            models: {
+                bug_report: {
+                    fields: {
+                        fingerprint: {
+                            type: 'string',
+                            required: true,
+                            input: false,
+                            resolve: ({ headers, session }) => {
+                                assertType<Equal<typeof headers, Headers>>()
+                                assertType<Equal<IsAny<typeof headers>, false>>()
+                                assertType<Equal<typeof session, ContactSession>>()
+                                return headers.get('x-fp') ?? 'anon'
+                            },
+                        },
+                        comment: { type: 'string' },
+                        note: { type: 'string', required: false },
+                    },
+                    validate: z.object({ comment: z.string(), note: z.string().nullable().optional() }),
+                },
+                escalation: {
+                    states: { open: { default: true }, resolved: {} },
+                    idempotency: { replay: () => true },
+                    fields: { reason: { type: 'string' } },
+                    validate: v.object({ reason: v.string() }),
+                },
+            },
+        }),
+    ],
+})
+const defaultsClient = createAuthClient({ plugins: [contactClient<typeof defaultsAuth>()] })
+assertType<Equal<IsAny<typeof defaultsClient.contact.bugReport.create>, false>>()
+
+async function verifyDefaultsAndResolve() {
+    const createdBug = await defaultsClient.contact.bugReport.create({ data: { comment: 'broken' } })
+    if (createdBug.data && !createdBug.data.replayed && createdBug.data.record) {
+        assertType<Equal<typeof createdBug.data.record.fingerprint, string>>()
+        assertType<Equal<typeof createdBug.data.record.comment, string>>()
+        assertType<Equal<typeof createdBug.data.record.state, 'queued' | 'done'>>()
+    }
+    await defaultsClient.contact.bugReport.transition({ id: '1', revision: 0, state: 'done' })
+    await defaultsClient.contact.escalation.create({ data: { reason: 'urgent' }, idempotencyKey: 'k1' })
+    await defaultsClient.contact.escalation.transition({ id: '1', revision: 0, state: 'resolved' })
+    // @ts-expect-error Inherited defaults.idempotency: false rejects idempotencyKey unless overridden.
+    await defaultsClient.contact.bugReport.create({ data: { comment: 'broken' }, idempotencyKey: 'nope' })
+    // @ts-expect-error Contextual resolve preserves input: false managed field exclusion.
+    await defaultsClient.contact.bugReport.create({ data: { comment: 'broken', fingerprint: 'spoof' } })
+    // @ts-expect-error Inherited defaults.states only allows queued | done for bug_report.
+    await defaultsClient.contact.bugReport.transition({ id: '1', revision: 0, state: 'resolved' })
+    // @ts-expect-error Overridden idempotency on escalation requires idempotencyKey.
+    await defaultsClient.contact.escalation.create({ data: { reason: 'urgent' } })
+    // @ts-expect-error Overridden states on escalation excludes inherited default states.
+    await defaultsClient.contact.escalation.transition({ id: '1', revision: 0, state: 'done' })
+}
+void verifyDefaultsAndResolve
+
+contact({
+    models: {
+        // @ts-expect-error Missing states is rejected when defaults.states is not provided.
+        orphan: { fields: { title: { type: 'string' } } },
+    },
+})
+contact({
+    defaults: {
+        schema: {
+            // @ts-expect-error defaults.schema cannot specify modelName.
+            modelName: 'shared_table',
+        },
+    },
+    models: {
+        feedback: definition,
+    },
+})
+contact({
+    models: {
+        feedback: {
+            ...definition,
+            // @ts-expect-error Model-level validate requires a StandardSchemaV1 object.
+            validate: 'not-a-schema',
+        },
+    },
+})
