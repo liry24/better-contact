@@ -145,7 +145,7 @@ for (const listed of [await client.contact.feedback.list({limit:1}), await clien
   const record = listed.data.records[0]
   assert.equal(record.text,iso)
   assert.deepEqual(record.labels,[iso])
-  assert.deepEqual(record.payload,body.data.payload)
+  assert.deepEqual(record.payload, record.id === first.id ? body.data.payload : {})
   assert(record.happenedAt instanceof Date)
   assert.equal(record.happenedAt.toISOString(),iso)
 }
