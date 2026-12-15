@@ -24,7 +24,7 @@
     },
     "packages/better-contact": {
       "name": "better-contact",
-      "version": "0.0.0",
+      "version": "1.0.0",
       "dependencies": {
         "@standard-schema/spec": "^1.1.0",
         "nanostores": "^1.5.5",
