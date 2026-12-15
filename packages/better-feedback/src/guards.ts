@@ -2,7 +2,7 @@
 import { APIError } from 'better-auth/api'
 
 import { pack } from './canonical'
-import type { ContactAccessContext, ContactAnonymousScopeResolver } from './types'
+import type { FeedbackAccessContext, FeedbackAnonymousScopeResolver } from './types'
 
 export type HmacAnonymousScopeOptions = {
     secret: string | Uint8Array
@@ -39,7 +39,7 @@ function readIpHeader(headers: Headers, headerName: string): string | null {
 }
 
 /** Derives a privacy-preserving 64-char HMAC-SHA256 anonymous scope from a verified extractor, cookie, or IP header. */
-export function hmacAnonymousScope(options: HmacAnonymousScopeOptions): ContactAnonymousScopeResolver {
+export function hmacAnonymousScope(options: HmacAnonymousScopeOptions): FeedbackAnonymousScopeResolver {
     const secretBytes =
         typeof options.secret === 'string'
             ? new TextEncoder().encode(options.secret)
@@ -97,7 +97,7 @@ export function hmacAnonymousScope(options: HmacAnonymousScopeOptions): ContactA
         }
         if (sourceTag === null || raw === null || !raw.length) return null
         const payload = pack([
-            'contact-anon-hmac-v1',
+            'feedback-anon-hmac-v1',
             model,
             sourceTag,
             raw,
@@ -119,8 +119,8 @@ export type TurnstileGuardOptions = {
     fetch?: typeof globalThis.fetch | undefined
 }
 
-/** Fail-closed Cloudflare Turnstile verification guard for `contact({ guard })`. */
-export function turnstileGuard(options: TurnstileGuardOptions): (context: ContactAccessContext) => Promise<void> {
+/** Fail-closed Cloudflare Turnstile verification guard for `feedback({ guard })`. */
+export function turnstileGuard(options: TurnstileGuardOptions): (context: FeedbackAccessContext) => Promise<void> {
     if (typeof options.secret !== 'string' || !options.secret.trim()) {
         throw new Error('turnstileGuard requires a non-empty secret')
     }
@@ -156,7 +156,7 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Contac
         const token = context.headers.get(header)?.trim() ?? ''
         if (!token || token.length > maxTokenLength) {
             throw APIError.from('FORBIDDEN', {
-                code: 'CONTACT_TURNSTILE',
+                code: 'FEEDBACK_TURNSTILE',
                 message: !token ? 'Human verification token is required' : 'Human verification failed',
             })
         }
@@ -180,21 +180,21 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Contac
             })
             if (!response.ok) {
                 throw APIError.from('FORBIDDEN', {
-                    code: 'CONTACT_TURNSTILE',
+                    code: 'FEEDBACK_TURNSTILE',
                     message: 'Human verification failed',
                 })
             }
             const body: unknown = await response.json()
             if (body === null || typeof body !== 'object' || !('success' in body) || body.success !== true) {
                 throw APIError.from('FORBIDDEN', {
-                    code: 'CONTACT_TURNSTILE',
+                    code: 'FEEDBACK_TURNSTILE',
                     message: 'Human verification failed',
                 })
             }
         } catch (error) {
             if (error instanceof APIError) throw error
             throw APIError.from('FORBIDDEN', {
-                code: 'CONTACT_TURNSTILE',
+                code: 'FEEDBACK_TURNSTILE',
                 message: 'Human verification failed',
             })
         } finally {
@@ -203,7 +203,7 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Contac
     }
 }
 
-export function composeGuards<C extends ContactAccessContext = ContactAccessContext>(
+export function composeGuards<C extends FeedbackAccessContext = FeedbackAccessContext>(
     ...guards: readonly (((context: C) => void | Promise<void>) | undefined)[]
 ): (context: C) => Promise<void> {
     return async (context) => {

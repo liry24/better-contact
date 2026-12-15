@@ -1,9 +1,9 @@
-import { contactPath, dateDepthLimit, dateHeaderLimit, datePathLimit, objectValue, unsafePathKeys } from './wire'
+import { feedbackPath, dateDepthLimit, dateHeaderLimit, datePathLimit, objectValue, unsafePathKeys } from './wire'
 const missing = () =>
     new Error(
-        'Missing contact date metadata (x-better-contact-date-paths). If calling cross-origin, ensure Access-Control-Expose-Headers includes x-better-contact-date-paths.',
+        'Missing feedback date metadata (x-better-feedback-date-paths). If calling cross-origin, ensure Access-Control-Expose-Headers includes x-better-feedback-date-paths.',
     )
-const invalid = () => new Error('Missing or invalid contact date metadata')
+const invalid = () => new Error('Missing or invalid feedback date metadata')
 function validPath(value: unknown): value is string[] {
     return (
         Array.isArray(value) &&
@@ -13,10 +13,10 @@ function validPath(value: unknown): value is string[] {
     )
 }
 
-export function isContactRequest(url: string | URL, baseURL: string | undefined): boolean {
+export function isFeedbackRequest(url: string | URL, baseURL: string | undefined): boolean {
     const hasOrigin =
         typeof location !== 'undefined' && typeof location.origin === 'string' && location.origin !== 'null'
-    const origin = hasOrigin ? location.origin : 'http://contact.invalid'
+    const origin = hasOrigin ? location.origin : 'http://feedback.invalid'
     let target: URL
     try {
         target = new URL(url, origin)
@@ -35,14 +35,14 @@ export function isContactRequest(url: string | URL, baseURL: string | undefined)
         return (
             target.origin === base.origin &&
             pathname.startsWith(`${prefix}/`) &&
-            contactPath(pathname.slice(prefix.length))
+            feedbackPath(pathname.slice(prefix.length))
         )
     }
     if (target.origin !== origin) return false
-    const index = pathname.lastIndexOf('/contact/')
-    return index >= 0 && contactPath(pathname.slice(index))
+    const index = pathname.lastIndexOf('/feedback/')
+    return index >= 0 && feedbackPath(pathname.slice(index))
 }
-export function parseContactResponse(text: string, header: string | null): unknown {
+export function parseFeedbackResponse(text: string, header: string | null): unknown {
     if (header === null || header === '') throw missing()
     if (header.length > dateHeaderLimit || /[^\x20-\x7e]/u.test(header)) throw invalid()
     let metadata: unknown

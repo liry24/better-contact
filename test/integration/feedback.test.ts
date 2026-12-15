@@ -9,23 +9,23 @@ import * as z from 'zod'
 
 import {
     composeGuards,
-    contact,
+    feedback,
     hmacAnonymousScope,
     publicForm,
     ticketWorkflow,
     turnstileGuard,
     userInquiry,
-} from '../../packages/better-contact/src/index'
+} from '../../packages/better-feedback/src/index'
 import type {
-    ContactAccessContext,
-    ContactCreateChanges,
-    ContactHookContext,
-    ContactModel,
-    ContactModels,
-    ContactOperation,
-    ContactResolveContext,
-    ContactSession,
-} from '../../packages/better-contact/src/index'
+    FeedbackAccessContext,
+    FeedbackCreateChanges,
+    FeedbackHookContext,
+    FeedbackModel,
+    FeedbackModels,
+    FeedbackOperation,
+    FeedbackResolveContext,
+    FeedbackSession,
+} from '../../packages/better-feedback/src/index'
 import { setup } from '../utils'
 
 const cleanups: (() => void)[] = []
@@ -74,7 +74,7 @@ it('persists real native columns and async validators, defaults, mappings and tr
         },
     })
     cleanups.push(app.close)
-    const result = await app.auth.api.createContact({
+    const result = await app.auth.api.createFeedback({
         body: { model: 'feedback', data: { text: ' hi ', rating: '3', date: new Date('2026-01-01') } },
     })
     expect(result).toMatchObject({
@@ -94,23 +94,23 @@ it('persists real native columns and async validators, defaults, mappings and tr
     expect(generated).toHaveBeenCalledTimes(1)
     expect(input).toHaveBeenCalledTimes(1)
     expect(validation).toHaveBeenCalledTimes(1)
-    expect(app.database.prepare('SELECT message_text, rating, token FROM contact_feedback').get()).toMatchObject({
+    expect(app.database.prepare('SELECT message_text, rating, token FROM feedback_feedback').get()).toMatchObject({
         message_text: 'stored:hi',
         rating: 3,
         token: 'generated',
     })
     expect(
         app.database
-            .prepare('PRAGMA table_info(contact_feedback)')
+            .prepare('PRAGMA table_info(feedback_feedback)')
             .all()
             .map((row) => row.name),
     ).not.toContain('data')
     const id = result.record!.id
-    await app.auth.api.readContact({ body: { model: 'feedback', id } })
+    await app.auth.api.readFeedback({ body: { model: 'feedback', id } })
     expect(validation).toHaveBeenCalledTimes(1)
     await expect(
-        app.auth.api.createContact({ body: { model: 'feedback', data: { text: 'x', rating: '3' } } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_VALIDATION' } })
+        app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'x', rating: '3' } } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_VALIDATION' } })
     for (const spoof of [
         { state: 'reviewed' },
         { userId: 'fake' },
@@ -122,31 +122,31 @@ it('persists real native columns and async validators, defaults, mappings and tr
         { bypass: true },
     ]) {
         await expect(
-            app.auth.api.createContact({
+            app.auth.api.createFeedback({
                 body: { model: 'feedback', data: { text: 'hi', rating: '3', ...spoof } } as any,
             }),
-        ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+        ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
     }
     await expect(
-        app.auth.api.updateContact({
+        app.auth.api.updateFeedback({
             body: { model: 'feedback', id, revision: 0, data: { state: 'reviewed' } } as any,
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
     await expect(
-        app.auth.api.updateContact({ body: { model: 'feedback', id, revision: 0, data: { priority: 1 } } as any }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
-    const managed = await app.auth.api.maintainContact({
+        app.auth.api.updateFeedback({ body: { model: 'feedback', id, revision: 0, data: { priority: 1 } } as any }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
+    const managed = await app.auth.api.maintainFeedback({
         body: { operation: 'update', model: 'feedback', id, revision: 0, data: { priority: 1 } },
     })
     expect(managed).toMatchObject({ record: { priority: 1, revision: 1 } })
-    for (const path of ['maintain', 'maintain-contact', 'maintainContact'])
+    for (const path of ['maintain', 'maintain-feedback', 'maintainFeedback'])
         expect((await app.request(path, { operation: 'delete', model: 'feedback', id, revision: 1 })).status).toBe(404)
 })
 
 it('uses authoritative sessions and per-operation policies for HTTP and direct API; no implicit own history', async () => {
     const staff = new Set<string>()
     const targets = new Map([['post-1', 'owner-1']])
-    const isStaff = ({ session }: ContactHookContext | { session: { user: { id: string } } | null }) =>
+    const isStaff = ({ session }: FeedbackHookContext | { session: { user: { id: string } } | null }) =>
         !!session && staff.has(session.user.id)
     const app = await setup({
         models: {
@@ -178,8 +178,8 @@ it('uses authoritative sessions and per-operation policies for HTTP and direct A
     const reader = await app.user()
     staff.add(reader.id)
     const body = { model: 'report' as const, data: { targetId: 'post-1', reason: 'Abuse' } }
-    await expect(app.auth.api.createContact({ body })).rejects.toMatchObject({
-        body: { code: 'CONTACT_ACCESS_DENIED' },
+    await expect(app.auth.api.createFeedback({ body })).rejects.toMatchObject({
+        body: { code: 'FEEDBACK_ACCESS_DENIED' },
     })
     expect((await app.request('create', body)).status).toBe(403)
     expect(
@@ -191,25 +191,25 @@ it('uses authoritative sessions and per-operation policies for HTTP and direct A
     const created = (await response.json()) as { record: { id: string; userId: string } }
     expect(created.record.userId).toBe(submitter.id)
     const target = { model: 'report' as const, id: created.record.id }
-    await expect(app.auth.api.readContact({ body: target, headers: submitter.headers })).rejects.toMatchObject({
-        body: { code: 'CONTACT_NOT_FOUND' },
+    await expect(app.auth.api.readFeedback({ body: target, headers: submitter.headers })).rejects.toMatchObject({
+        body: { code: 'FEEDBACK_NOT_FOUND' },
     })
     await expect(
-        app.auth.api.listContacts({ body: { model: 'report' }, headers: submitter.headers }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_ACCESS_DENIED' } })
-    expect((await app.auth.api.readContact({ body: target, headers: reader.headers })).record?.id).toBe(target.id)
+        app.auth.api.listFeedback({ body: { model: 'report' }, headers: submitter.headers }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_ACCESS_DENIED' } })
+    expect((await app.auth.api.readFeedback({ body: target, headers: reader.headers })).record?.id).toBe(target.id)
     await expect(
-        app.auth.api.transitionContact({
+        app.auth.api.transitionFeedback({
             body: { ...target, revision: 0, state: 'reviewed' },
             headers: reader.headers,
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
     expect(
         (await app.request('transition', { ...target, revision: 0, state: 'reviewed' }, reader.headers)).status,
     ).toBe(404)
     expect(
         (
-            await app.auth.api.bulkContacts({
+            await app.auth.api.bulkFeedback({
                 headers: reader.headers,
                 body: {
                     items: [
@@ -221,11 +221,11 @@ it('uses authoritative sessions and per-operation policies for HTTP and direct A
         ).results.map((row) => row.status),
     ).toEqual(['failed', 'failed'])
     await expect(
-        app.auth.api.deleteContact({ body: { ...target, revision: 0 }, headers: reader.headers }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+        app.auth.api.deleteFeedback({ body: { ...target, revision: 0 }, headers: reader.headers }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
     await app.auth.api.signOut({ headers: reader.headers })
-    await expect(app.auth.api.readContact({ body: target, headers: reader.headers })).rejects.toMatchObject({
-        body: { code: 'CONTACT_NOT_FOUND' },
+    await expect(app.auth.api.readFeedback({ body: target, headers: reader.headers })).rejects.toMatchObject({
+        body: { code: 'FEEDBACK_NOT_FOUND' },
     })
 })
 
@@ -279,22 +279,22 @@ it('orders custom state hooks, rejects before persistence, skips no-ops and repo
         },
     })
     cleanups.push(app.close)
-    const first = await app.auth.api.createContact({ body: { model: 'inquiry', data: { text: 'Hello' } } })
+    const first = await app.auth.api.createFeedback({ body: { model: 'inquiry', data: { text: 'Hello' } } })
     const target = { model: 'inquiry' as const, id: first.record!.id }
     expect(calls.splice(0)).toEqual(['create-before', 'initial-before', 'create-after', 'initial-after'])
-    expect(await app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'received' } })).toMatchObject(
-        { changed: false },
-    )
+    expect(
+        await app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'received' } }),
+    ).toMatchObject({ changed: false })
     expect(calls).toEqual([])
     await expect(
-        app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'unknown' } } as any),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
+        app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'unknown' } } as any),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_STATE' } })
     await expect(
-        app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'blocked' } }),
-    ).rejects.toMatchObject({ statusCode: 500, body: { code: 'CONTACT_HOOK_FAILED' } })
-    expect((await app.auth.api.readContact({ body: target })).record?.revision).toBe(0)
+        app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'blocked' } }),
+    ).rejects.toMatchObject({ statusCode: 500, body: { code: 'FEEDBACK_HOOK_FAILED' } })
+    expect((await app.auth.api.readFeedback({ body: target })).record?.revision).toBe(0)
     calls.splice(0)
-    const moved = await app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'triaged' } })
+    const moved = await app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'triaged' } })
     expect(calls).toEqual([
         'transition-before',
         'leave-before',
@@ -307,13 +307,13 @@ it('orders custom state hooks, rejects before persistence, skips no-ops and repo
         record: { state: 'triaged', revision: 1 },
         hooks: { status: 'failed', failed: ['afterEnter'] },
     })
-    expect(app.database.prepare('SELECT state,revision FROM contact_inquiry').get()).toMatchObject({
+    expect(app.database.prepare('SELECT state,revision FROM feedback_inquiry').get()).toMatchObject({
         state: 'triaged',
         revision: 1,
     })
     await expect(
-        app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'received' } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_CONFLICT' } })
+        app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'received' } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_CONFLICT' } })
 })
 
 it('CAS makes concurrent transitions have exactly one winner and one after hook', async () => {
@@ -347,11 +347,11 @@ it('CAS makes concurrent transitions have exactly one winner and one after hook'
         },
     })
     cleanups.push(app.close)
-    const initial = await app.auth.api.createContact({ body: { model: 'feedback', data: { text: 'x' } } })
+    const initial = await app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'x' } } })
     const body = { model: 'feedback' as const, id: initial.record!.id, revision: 0, state: 'reviewed' as const }
     const results = await Promise.allSettled([
-        app.auth.api.transitionContact({ body }),
-        app.auth.api.transitionContact({ body }),
+        app.auth.api.transitionFeedback({ body }),
+        app.auth.api.transitionFeedback({ body }),
     ])
     expect(results.filter((row) => row.status === 'fulfilled')).toHaveLength(1)
     expect(results.filter((row) => row.status === 'rejected')).toHaveLength(1)
@@ -385,7 +385,7 @@ it('scopes before pagination, isolates owners and rejects unsupported scopes and
     const aIds = new Set<string>()
     for (let i = 0; i < 5; i++)
         for (const user of [a, b]) {
-            const row = await app.auth.api.createContact({
+            const row = await app.auth.api.createFeedback({
                 headers: user.headers,
                 body: { model: 'rating', data: { score: 5 } },
             })
@@ -394,7 +394,7 @@ it('scopes before pagination, isolates owners and rejects unsupported scopes and
     let cursor: string | undefined
     const found: string[] = []
     do {
-        const page = await app.auth.api.listContacts({
+        const page = await app.auth.api.listFeedback({
             headers: a.headers,
             body: { model: 'rating', limit: 2, ...(cursor ? { cursor } : {}) },
         })
@@ -407,8 +407,8 @@ it('scopes before pagination, isolates owners and rejects unsupported scopes and
     expect(new Set(found)).toEqual(aIds)
     expect(found).toHaveLength(5)
     unsafe = true
-    await expect(app.auth.api.listContacts({ headers: a.headers, body: { model: 'rating' } })).rejects.toMatchObject({
-        body: { code: 'CONTACT_SCOPE' },
+    await expect(app.auth.api.listFeedback({ headers: a.headers, body: { model: 'rating' } })).rejects.toMatchObject({
+        body: { code: 'FEEDBACK_SCOPE' },
     })
     expect(
         (
@@ -459,18 +459,18 @@ it('guards size/rate, validates defaults/async output and preserves accepted sub
     })
     cleanups.push(app.close)
     const body = { model: 'feedback' as const, data: { text: 'hello' } }
-    const result = await app.auth.api.createContact({ body })
+    const result = await app.auth.api.createFeedback({ body })
     expect(result).toMatchObject({ record: { text: 'HELLO' }, hooks: { status: 'failed', failed: ['create.after'] } })
     expect((await app.request('create', body)).status).toBe(200)
     await expect(
-        app.auth.api.createContact({ body: { model: 'feedback', data: { text: 'x'.repeat(100) } } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_SIZE' } })
+        app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'x'.repeat(100) } } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_SIZE' } })
     await expect(
-        app.auth.api.createContact({ body: { model: 'feedback', data: { text: 42 } } } as any),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_VALIDATION' } })
-    await app.auth.api.createContact({ body })
-    await expect(app.auth.api.createContact({ body })).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
-    expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(3)
+        app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 42 } } } as any),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_VALIDATION' } })
+    await app.auth.api.createFeedback({ body })
+    await expect(app.auth.api.createFeedback({ body })).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
+    expect(app.database.prepare('SELECT count(*) AS total FROM feedback_feedback').get()?.total).toBe(3)
 })
 
 it('bulk returns honest ordered partial results and management never bypasses validation', async () => {
@@ -486,12 +486,12 @@ it('bulk returns honest ordered partial results and management never bypasses va
                 transition: allow,
             },
         },
-    } satisfies ContactModels
+    } satisfies FeedbackModels
     const app = await setup({ models })
     cleanups.push(app.close)
-    const created = await app.auth.api.createContact({ body: { model: 'feedback', data: { text: 'one' } } })
+    const created = await app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'one' } } })
     const target = { model: 'feedback' as const, id: created.record!.id }
-    const result = await app.auth.api.bulkContacts({
+    const result = await app.auth.api.bulkFeedback({
         body: {
             items: [
                 { ...target, operation: 'update', revision: 0, data: { text: 'two' } },
@@ -504,13 +504,13 @@ it('bulk returns honest ordered partial results and management never bypasses va
     expect(result.results[1]).toMatchObject({
         status: 'failed',
         id: target.id,
-        error: { code: 'CONTACT_CONFLICT', message: expect.any(String) },
+        error: { code: 'FEEDBACK_CONFLICT', message: expect.any(String) },
     })
-    expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(0)
+    expect(app.database.prepare('SELECT count(*) AS total FROM feedback_feedback').get()?.total).toBe(0)
     await expect(
         // @ts-expect-error Runtime callers must also reject unknown states.
-        app.auth.api.maintainContact({ body: { ...target, operation: 'transition', revision: 0, state: 'nonsense' } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
+        app.auth.api.maintainFeedback({ body: { ...target, operation: 'transition', revision: 0, state: 'nonsense' } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_STATE' } })
 })
 
 it('validates fields with validate shorthand and resolves input:false fields in declaration order', async () => {
@@ -548,7 +548,7 @@ it('validates fields with validate shorthand and resolves input:false fields in 
                     clientIp: {
                         type: 'string',
                         input: false,
-                        resolve: (ctx: ContactResolveContext) => {
+                        resolve: (ctx: FeedbackResolveContext) => {
                             order.push('clientIp')
                             observed.push({ hook: 'resolve:clientIp', changes: { ...ctx.changes } })
                             expect(ctx.model).toBe('ticket')
@@ -560,7 +560,7 @@ it('validates fields with validate shorthand and resolves input:false fields in 
                     summary: {
                         type: 'string',
                         input: false,
-                        resolve: (ctx: ContactResolveContext) => {
+                        resolve: (ctx: FeedbackResolveContext) => {
                             order.push('summary')
                             const actor = ctx.session?.user.id ?? 'anon'
                             return `${actor}:${String(ctx.changes.subject)}:${String(ctx.changes.clientIp)}`
@@ -590,19 +590,19 @@ it('validates fields with validate shorthand and resolves input:false fields in 
 
     const user = await app.user()
     await expect(
-        app.auth.api.createContact({ body: { model: 'ticket', data: { subject: '  x ' } }, headers: user.headers }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_VALIDATION' } })
+        app.auth.api.createFeedback({ body: { model: 'ticket', data: { subject: '  x ' } }, headers: user.headers }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_VALIDATION' } })
 
     await expect(
-        app.auth.api.createContact({
+        app.auth.api.createFeedback({
             body: { model: 'ticket', data: { subject: 'help', clientIp: 'spoofed' } } as any,
             headers: user.headers,
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
 
     const headers = new Headers(user.headers)
     headers.set('x-client-ip', '203.0.113.9')
-    const created = await app.auth.api.createContact({
+    const created = await app.auth.api.createFeedback({
         body: { model: 'ticket', data: { subject: '  need help  ' } },
         headers,
     })
@@ -633,7 +633,7 @@ it('validates fields with validate shorthand and resolves input:false fields in 
         summary: `${user.id}:NEED HELP:203.0.113.9`,
     })
 
-    const stored = await app.auth.api.readContact({
+    const stored = await app.auth.api.readFeedback({
         body: { model: 'ticket', id: created.id },
         headers: user.headers,
     })
@@ -641,11 +641,14 @@ it('validates fields with validate shorthand and resolves input:false fields in 
 
     forceLargeResolve = true
     await expect(
-        app.auth.api.createContact({ body: { model: 'ticket', data: { subject: 'overflow' } }, headers: user.headers }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_SIZE' } })
+        app.auth.api.createFeedback({
+            body: { model: 'ticket', data: { subject: 'overflow' } },
+            headers: user.headers,
+        }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_SIZE' } })
 })
 
-it('supports maintainContact operation create with managed fields, state overrides, hooks and optional idempotency', async () => {
+it('supports maintainFeedback operation create with managed fields, state overrides, hooks and optional idempotency', async () => {
     const guard = vi.fn<() => void>(() => {
         throw new Error('guard should be bypassed')
     })
@@ -689,7 +692,7 @@ it('supports maintainContact operation create with managed fields, state overrid
                     derived: {
                         type: 'string',
                         input: false,
-                        resolve: (ctx: ContactResolveContext) =>
+                        resolve: (ctx: FeedbackResolveContext) =>
                             `${String(ctx.changes.body)}:${String(ctx.changes.origin)}`,
                     },
                 },
@@ -717,7 +720,7 @@ it('supports maintainContact operation create with managed fields, state overrid
 
     const user = await app.user()
     // 1. Default state, omitted resolve fields computed, bypassed access/guard/rate-limit.
-    const first = await app.auth.api.maintainContact({
+    const first = await app.auth.api.maintainFeedback({
         body: {
             operation: 'create',
             model: 'keyed',
@@ -743,7 +746,7 @@ it('supports maintainContact operation create with managed fields, state overrid
 
     // 2. Explicit managed field overrides resolve only for that field; omitted resolve sees override; custom state + userId + idempotencyKey.
     hookEvents.splice(0)
-    const second = await app.auth.api.maintainContact({
+    const second = await app.auth.api.maintainFeedback({
         body: {
             operation: 'create',
             model: 'keyed',
@@ -772,7 +775,7 @@ it('supports maintainContact operation create with managed fields, state overrid
     ])
 
     // 3. Managed idempotency replay & conflict on same userId + key.
-    const replay = await app.auth.api.maintainContact({
+    const replay = await app.auth.api.maintainFeedback({
         body: {
             operation: 'create',
             model: 'keyed',
@@ -785,7 +788,7 @@ it('supports maintainContact operation create with managed fields, state overrid
     if (!('id' in second)) throw new Error('Expected created record')
     expect(replay).toMatchObject({ id: second.id, replayed: true })
     await expect(
-        app.auth.api.maintainContact({
+        app.auth.api.maintainFeedback({
             body: {
                 operation: 'create',
                 model: 'keyed',
@@ -794,11 +797,11 @@ it('supports maintainContact operation create with managed fields, state overrid
                 data: { body: 'different payload' },
             },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_IDEMPOTENCY_CONFLICT' } })
 
     // 4. Unknown state and idempotencyKey on unkeyed model reject explicitly.
     await expect(
-        app.auth.api.maintainContact({
+        app.auth.api.maintainFeedback({
             body: {
                 operation: 'create',
                 model: 'keyed',
@@ -806,9 +809,9 @@ it('supports maintainContact operation create with managed fields, state overrid
                 data: { body: 'bad' },
             } as any,
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_STATE' } })
     await expect(
-        app.auth.api.maintainContact({
+        app.auth.api.maintainFeedback({
             body: {
                 operation: 'create',
                 model: 'unkeyed',
@@ -816,7 +819,7 @@ it('supports maintainContact operation create with managed fields, state overrid
                 data: { title: 'hello' },
             } as any,
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_DISABLED' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_IDEMPOTENCY_DISABLED' } })
 })
 
 it('supports createsPerMinute: false while preserving guard and scopes anonymous rate limits by anonymousScope', async () => {
@@ -838,7 +841,7 @@ it('supports createsPerMinute: false while preserving guard and scopes anonymous
     cleanups.push(disabledLimiterApp.close)
 
     for (let i = 0; i < 4; i += 1) {
-        const created = await disabledLimiterApp.auth.api.createContact({
+        const created = await disabledLimiterApp.auth.api.createFeedback({
             body: { model: 'feedback', data: { text: `msg-${i}` } },
         })
         expect(created.id).toBeTruthy()
@@ -867,7 +870,7 @@ it('supports createsPerMinute: false while preserving guard and scopes anonymous
     const visitorA = new Headers({ 'x-visitor-id': 'visitor-a' })
     const visitorB = new Headers({ 'x-visitor-id': 'visitor-b' })
 
-    await scopedApp.auth.api.createContact({
+    await scopedApp.auth.api.createFeedback({
         headers: visitorA,
         body: { model: 'feedback', data: { text: 'a1' }, idempotencyKey: 'visitor-a-key-0001' },
     })
@@ -876,14 +879,14 @@ it('supports createsPerMinute: false while preserving guard and scopes anonymous
 
     // Visitor A is rate-limited on a second key, while Visitor B still has its own bucket.
     await expect(
-        scopedApp.auth.api.createContact({
+        scopedApp.auth.api.createFeedback({
             headers: visitorA,
             body: { model: 'feedback', data: { text: 'a2' }, idempotencyKey: 'visitor-a-key-0002' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
     expect(scopeCalls).toBe(2)
 
-    const bCreated = await scopedApp.auth.api.createContact({
+    const bCreated = await scopedApp.auth.api.createFeedback({
         headers: visitorB,
         body: { model: 'feedback', data: { text: 'b1' }, idempotencyKey: 'visitor-b-key-0001' },
     })
@@ -892,15 +895,15 @@ it('supports createsPerMinute: false while preserving guard and scopes anonymous
 
     // Returning null from anonymousScope falls back to the shared anonymous bucket (`feedback:anonymous`).
     await expect(
-        scopedApp.auth.api.createContact({
+        scopedApp.auth.api.createFeedback({
             body: { model: 'feedback', data: { text: 'anon-1' }, idempotencyKey: 'visitor-anon-key-01' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_SCOPE' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_IDEMPOTENCY_SCOPE' } })
     await expect(
-        scopedApp.auth.api.createContact({
+        scopedApp.auth.api.createFeedback({
             body: { model: 'feedback', data: { text: 'anon-2' }, idempotencyKey: 'visitor-anon-key-02' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
     expect(scopeCalls).toBe(5)
 
     // Unkeyed model still allows null-less anonymous rate limit bucket on a separate app with anonymousScope returning null.
@@ -916,10 +919,10 @@ it('supports createsPerMinute: false while preserving guard and scopes anonymous
         },
     })
     cleanups.push(unkeyedScopeApp.close)
-    await unkeyedScopeApp.auth.api.createContact({ body: { model: 'feedback', data: { text: 'u1' } } })
+    await unkeyedScopeApp.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'u1' } } })
     await expect(
-        unkeyedScopeApp.auth.api.createContact({ body: { model: 'feedback', data: { text: 'u2' } } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+        unkeyedScopeApp.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'u2' } } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
 })
 
 it('runs model-level cross-field validate on create and merged updates only, in lifecycle order', async () => {
@@ -927,7 +930,7 @@ it('runs model-level cross-field validate on create and merged updates only, in 
     let validateCalls = 0
     let throwValidator = false
 
-    const crossFieldSchema: NonNullable<ContactModel['validate']> = {
+    const crossFieldSchema: NonNullable<FeedbackModel['validate']> = {
         '~standard': {
             version: 1,
             vendor: 'test',
@@ -948,7 +951,7 @@ it('runs model-level cross-field validate on create and merged updates only, in 
     }
 
     const severitySchema = z.enum(['bug', 'idea'])
-    const createBeforeChanges: ContactCreateChanges<{
+    const createBeforeChanges: FeedbackCreateChanges<{
         kind: { type: 'string'; validate: typeof severitySchema }
         severity: { type: 'string'; required: false }
         title: { type: 'string' }
@@ -977,7 +980,7 @@ it('runs model-level cross-field validate on create and merged updates only, in 
                     clientTag: {
                         type: 'string',
                         input: false,
-                        resolve: ({ headers }: ContactResolveContext) => {
+                        resolve: ({ headers }: FeedbackResolveContext) => {
                             order.push('resolve')
                             return headers.get('x-client-tag') ?? 'verified-tag'
                         },
@@ -1015,34 +1018,34 @@ it('runs model-level cross-field validate on create and merged updates only, in 
 
     // Failed create: resolve runs before validate; validate rejects before hooks or DB writes.
     await expect(
-        app.auth.api.createContact({
+        app.auth.api.createFeedback({
             headers: new Headers([...user.headers.entries(), ['x-client-tag', 'wrong']]),
             body: { model: 'ticket', data: { kind: 'idea', title: 'Need dark mode' } },
         }),
     ).rejects.toMatchObject({
         statusCode: 400,
-        body: { code: 'CONTACT_VALIDATION', message: 'Resolved tag must be verified-tag' },
+        body: { code: 'FEEDBACK_VALIDATION', message: 'Resolved tag must be verified-tag' },
     })
     expect(order).toEqual(['resolve', 'validate'])
-    expect(app.database.prepare('SELECT count(*) AS total FROM contact_ticket').get()?.total).toBe(0)
+    expect(app.database.prepare('SELECT count(*) AS total FROM feedback_ticket').get()?.total).toBe(0)
 
-    // Throwing validator converts to CONTACT_VALIDATION instead of 500.
+    // Throwing validator converts to FEEDBACK_VALIDATION instead of 500.
     throwValidator = true
     order.length = 0
     await expect(
-        app.auth.api.createContact({
+        app.auth.api.createFeedback({
             headers: user.headers,
             body: { model: 'ticket', data: { kind: 'idea', title: 'Need dark mode' } },
         }),
     ).rejects.toMatchObject({
         statusCode: 400,
-        body: { code: 'CONTACT_VALIDATION', message: 'Contact model validation failed' },
+        body: { code: 'FEEDBACK_VALIDATION', message: 'Feedback model validation failed' },
     })
     throwValidator = false
 
-    // Successful create verifies lifecycle order and ContactCreateChanges contains resolved clientTag.
+    // Successful create verifies lifecycle order and FeedbackCreateChanges contains resolved clientTag.
     order.length = 0
-    const created = await app.auth.api.createContact({
+    const created = await app.auth.api.createFeedback({
         headers: user.headers,
         body: { model: 'ticket', data: { kind: 'idea', title: 'Need dark mode' } },
     })
@@ -1060,20 +1063,20 @@ it('runs model-level cross-field validate on create and merged updates only, in 
     const callsBeforeFailedUpdate = validateCalls
     order.length = 0
     await expect(
-        app.auth.api.updateContact({
+        app.auth.api.updateFeedback({
             headers: user.headers,
             body: { model: 'ticket', id: created.id, revision: created.record.revision, data: { kind: 'bug' } },
         }),
     ).rejects.toMatchObject({
         statusCode: 400,
-        body: { code: 'CONTACT_VALIDATION', message: 'Bug reports require severity' },
+        body: { code: 'FEEDBACK_VALIDATION', message: 'Bug reports require severity' },
     })
     expect(validateCalls).toBe(callsBeforeFailedUpdate + 1)
     expect(order).toEqual(['validate'])
 
     // Partial update supplying severity with kind -> 'bug' passes against merged candidate.
     order.length = 0
-    const updated = await app.auth.api.updateContact({
+    const updated = await app.auth.api.updateFeedback({
         headers: user.headers,
         body: {
             model: 'ticket',
@@ -1087,7 +1090,7 @@ it('runs model-level cross-field validate on create and merged updates only, in 
     if (!updated.record) throw new Error('Expected updated record')
 
     // Partial update updating title alone keeps existing severity ('high') and passes cross-field validation.
-    const titleOnly = await app.auth.api.updateContact({
+    const titleOnly = await app.auth.api.updateFeedback({
         headers: user.headers,
         body: { model: 'ticket', id: created.id, revision: updated.record.revision, data: { title: 'Updated bug' } },
     })
@@ -1096,15 +1099,15 @@ it('runs model-level cross-field validate on create and merged updates only, in 
 
     // No-op empty update short-circuits before model validation.
     const callsBeforeNoop = validateCalls
-    await app.auth.api.updateContact({
+    await app.auth.api.updateFeedback({
         headers: user.headers,
         body: { model: 'ticket', id: created.id, revision: titleOnly.record.revision, data: {} },
     })
     expect(validateCalls).toBe(callsBeforeNoop)
 
-    // maintainContact update runs model validation against merged state as well.
+    // maintainFeedback update runs model validation against merged state as well.
     await expect(
-        app.auth.api.maintainContact({
+        app.auth.api.maintainFeedback({
             body: {
                 operation: 'update',
                 model: 'ticket',
@@ -1115,31 +1118,31 @@ it('runs model-level cross-field validate on create and merged updates only, in 
         }),
     ).rejects.toMatchObject({
         statusCode: 400,
-        body: { code: 'CONTACT_VALIDATION', message: 'Bug reports require severity' },
+        body: { code: 'FEEDBACK_VALIDATION', message: 'Bug reports require severity' },
     })
     expect(validateCalls).toBe(callsBeforeNoop + 1)
 
     // transition and delete must NOT invoke model validation.
     const callsBeforeTransitionAndDelete = validateCalls
-    const transitioned = await app.auth.api.transitionContact({
+    const transitioned = await app.auth.api.transitionFeedback({
         headers: user.headers,
         body: { model: 'ticket', id: created.id, revision: titleOnly.record.revision, state: 'closed' },
     })
     if (!transitioned.record) throw new Error('Expected transitioned record')
-    await app.auth.api.deleteContact({
+    await app.auth.api.deleteFeedback({
         headers: user.headers,
         body: { model: 'ticket', id: created.id, revision: transitioned.record.revision },
     })
     expect(validateCalls).toBe(callsBeforeTransitionAndDelete)
 })
 
-const readRole = (session: ContactSession) => {
+const readRole = (session: FeedbackSession) => {
     if (!session) return undefined
     const role = session.user.role
     return typeof role === 'string' ? role : undefined
 }
 
-it('inherits shared model defaults, supports overrides, and reads custom ContactSession user fields without casts', async () => {
+it('inherits shared model defaults, supports overrides, and reads custom FeedbackSession user fields without casts', async () => {
     const database = new DatabaseSync(':memory:')
     cleanups.push(() => {
         if (database.isOpen) database.close()
@@ -1151,14 +1154,14 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
     const auth = betterAuth({
         database,
         baseURL: 'http://localhost:3000',
-        secret: 'test-contact-secret-at-least-thirty-two-characters',
+        secret: 'test-feedback-secret-at-least-thirty-two-characters',
         user: {
             additionalFields: {
                 role: { type: 'string', required: false, defaultValue: 'member' },
             },
         },
         plugins: [
-            contact({
+            feedback({
                 defaults: {
                     idempotency: false,
                     states: {
@@ -1217,7 +1220,7 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
                             title: { type: 'string' },
                         },
                         access: {
-                            create: ({ session }: ContactAccessContext) => {
+                            create: ({ session }: FeedbackAccessContext) => {
                                 const role = readRole(session)
                                 sessionRolesSeen.push(role)
                                 return role === 'moderator'
@@ -1225,7 +1228,7 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
                         },
                         hooks: {
                             create: {
-                                before: ({ model }: ContactHookContext) => {
+                                before: ({ model }: FeedbackHookContext) => {
                                     hookEvents.push(`override.create.before:${model}`)
                                 },
                             },
@@ -1258,7 +1261,7 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
     modLogin.headers.set('origin', 'http://localhost:3000')
 
     // bug_report inherits defaults.idempotency: false, defaults.states, defaults.access, defaults.hooks, and contextual resolve.
-    const bug = await auth.api.createContact({
+    const bug = await auth.api.createFeedback({
         headers: new Headers([...memberLogin.headers.entries(), ['x-client-tag', 'web-v2']]),
         body: { model: 'bug_report', data: { title: 'Button clipped' } },
     })
@@ -1272,9 +1275,9 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
 
     // Member cannot list (defaults.access.list), moderator can list and see count from defaults.list.
     await expect(
-        auth.api.listContacts({ headers: memberLogin.headers, body: { model: 'bug_report' } }),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_ACCESS_DENIED' } })
-    const modList = await auth.api.listContacts({
+        auth.api.listFeedback({ headers: memberLogin.headers, body: { model: 'bug_report' } }),
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_ACCESS_DENIED' } })
+    const modList = await auth.api.listFeedback({
         headers: modLogin.headers,
         body: { model: 'bug_report', count: true, filters: [{ field: 'state', value: 'received' }] },
     })
@@ -1283,7 +1286,7 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
 
     // feature_request overrides idempotency, states, access.create, and hooks.create.before while keeping hooks.create.after.
     await expect(
-        auth.api.createContact({
+        auth.api.createFeedback({
             headers: memberLogin.headers,
             body: {
                 model: 'feature_request',
@@ -1291,9 +1294,9 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
                 idempotencyKey: 'feature-req-key-0001',
             },
         }),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_ACCESS_DENIED' } })
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_ACCESS_DENIED' } })
 
-    const feature = await auth.api.createContact({
+    const feature = await auth.api.createFeedback({
         headers: modLogin.headers,
         body: {
             model: 'feature_request',
@@ -1311,12 +1314,12 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
     ])
 
     // Transition validates per-model states (bug_report -> done works; feature_request -> done fails, -> planned works).
-    await auth.api.transitionContact({
+    await auth.api.transitionFeedback({
         headers: modLogin.headers,
         body: { model: 'bug_report', id: bug.id, revision: bug.record.revision, state: 'done' },
     })
     await expect(
-        auth.api.transitionContact({
+        auth.api.transitionFeedback({
             headers: modLogin.headers,
             body: {
                 model: 'feature_request',
@@ -1325,8 +1328,8 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
                 state: 'done' as 'open',
             },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_STATE' } })
-    await auth.api.transitionContact({
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_STATE' } })
+    await auth.api.transitionFeedback({
         headers: modLogin.headers,
         body: { model: 'feature_request', id: feature.id, revision: feature.record.revision, state: 'planned' },
     })
@@ -1335,7 +1338,7 @@ it('inherits shared model defaults, supports overrides, and reads custom Contact
 const largeDateMap = () =>
     Object.fromEntries(Array.from({ length: 350 }, (_, index) => [`d${index}`, new Date('2026-01-01T00:00:00.000Z')]))
 
-it('bypasses contactResponse on direct auth.api calls while returning 500 CONTACT_OUTPUT on HTTP reads and 403 on CONTACT_SCOPE', async () => {
+it('bypasses feedbackResponse on direct auth.api calls while returning 500 FEEDBACK_OUTPUT on HTTP reads and 403 on FEEDBACK_SCOPE', async () => {
     let invalidScope = false
     const app = await setup({
         models: {
@@ -1363,24 +1366,24 @@ it('bypasses contactResponse on direct auth.api calls while returning 500 CONTAC
     cleanups.push(app.close)
 
     // Direct auth.api calls bypass the 8 KiB HTTP transport header limit and retain Date instances.
-    const directCreate = await app.auth.api.createContact({ body: { model: 'large', data: { label: 'one' } } })
+    const directCreate = await app.auth.api.createFeedback({ body: { model: 'large', data: { label: 'one' } } })
     expect(directCreate.output).toBe('ok')
     expect(directCreate.record).not.toBeNull()
     expect((directCreate.record!.label as Record<string, Date>).d0).toBeInstanceOf(Date)
 
-    const directRead = await app.auth.api.readContact({ body: { model: 'large', id: directCreate.id } })
+    const directRead = await app.auth.api.readFeedback({ body: { model: 'large', id: directCreate.id } })
     expect((directRead.record.label as Record<string, Date>).d349).toBeInstanceOf(Date)
 
-    const directList = await app.auth.api.listContacts({ body: { model: 'large' } })
+    const directList = await app.auth.api.listFeedback({ body: { model: 'large' } })
     expect((directList.records[0]!.label as Record<string, Date>).d0).toBeInstanceOf(Date)
 
-    const directUpdate = await app.auth.api.updateContact({
+    const directUpdate = await app.auth.api.updateFeedback({
         body: { model: 'large', id: directCreate.id, revision: 0, data: { label: 'two' } },
     })
     expect(directUpdate.output).toBe('ok')
     expect((directUpdate.record!.label as Record<string, Date>).d0).toBeInstanceOf(Date)
 
-    const directBulk = await app.auth.api.bulkContacts({
+    const directBulk = await app.auth.api.bulkFeedback({
         body: {
             items: [
                 { operation: 'update', model: 'large', id: directCreate.id, revision: 1, data: { label: 'three' } },
@@ -1389,28 +1392,28 @@ it('bypasses contactResponse on direct auth.api calls while returning 500 CONTAC
     })
     expect(directBulk.results[0]).toMatchObject({ status: 'success', result: { output: 'ok' } })
 
-    // HTTP requests keep contactResponse: read/list return 500 CONTACT_OUTPUT, mutations degrade record to null.
+    // HTTP requests keep feedbackResponse: read/list return 500 FEEDBACK_OUTPUT, mutations degrade record to null.
     const httpRead = await app.request('large/read', { id: directCreate.id })
     expect(httpRead.status).toBe(500)
-    expect(await httpRead.json()).toMatchObject({ code: 'CONTACT_OUTPUT' })
+    expect(await httpRead.json()).toMatchObject({ code: 'FEEDBACK_OUTPUT' })
 
     const httpList = await app.request('large/list', {})
     expect(httpList.status).toBe(500)
-    expect(await httpList.json()).toMatchObject({ code: 'CONTACT_OUTPUT' })
+    expect(await httpList.json()).toMatchObject({ code: 'FEEDBACK_OUTPUT' })
 
     const httpCreate = await app.request('large/create', { data: { label: 'http-one' } })
     expect(httpCreate.status).toBe(200)
     expect(await httpCreate.json()).toMatchObject({ output: 'failed', record: null, accepted: true })
 
-    // CONTACT_SCOPE fails with 403 FORBIDDEN over both HTTP and direct API.
+    // FEEDBACK_SCOPE fails with 403 FORBIDDEN over both HTTP and direct API.
     invalidScope = true
-    await expect(app.auth.api.listContacts({ body: { model: 'large' } })).rejects.toMatchObject({
+    await expect(app.auth.api.listFeedback({ body: { model: 'large' } })).rejects.toMatchObject({
         statusCode: 403,
-        body: { code: 'CONTACT_SCOPE' },
+        body: { code: 'FEEDBACK_SCOPE' },
     })
     const httpInvalidScope = await app.request('large/list', {})
     expect(httpInvalidScope.status).toBe(403)
-    expect(await httpInvalidScope.json()).toMatchObject({ code: 'CONTACT_SCOPE' })
+    expect(await httpInvalidScope.json()).toMatchObject({ code: 'FEEDBACK_SCOPE' })
 })
 
 it('logs after-hook failures via context logger and delivers operation in onHookError even when observer throws', async () => {
@@ -1419,7 +1422,7 @@ it('logs after-hook failures via context logger and delivers operation in onHook
         if (database.isOpen) database.close()
     })
     const loggedErrors: { message: string; payload: unknown }[] = []
-    const observedHooks: { model: string; operation: ContactOperation; hook: string; id: string | null }[] = []
+    const observedHooks: { model: string; operation: FeedbackOperation; hook: string; id: string | null }[] = []
     let throwObserver = false
 
     const auth = betterAuth({
@@ -1433,7 +1436,7 @@ it('logs after-hook failures via context logger and delivers operation in onHook
             },
         },
         plugins: [
-            contact({
+            feedback({
                 onHookError: ({ model, operation, hook, id }) => {
                     observedHooks.push({ model, operation, hook, id })
                     if (throwObserver) throw new Error('observer crashed')
@@ -1468,15 +1471,15 @@ it('logs after-hook failures via context logger and delivers operation in onHook
     })
     await (await getMigrations(auth.options)).runMigrations()
 
-    const created = await auth.api.createContact({ body: { model: 'feedback', data: { message: 'hello' } } })
+    const created = await auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'hello' } } })
     expect(created.hooks).toEqual({ status: 'failed', failed: ['create.after'] })
 
-    await auth.api.transitionContact({
+    await auth.api.transitionFeedback({
         body: { model: 'feedback', id: created.id, revision: 0, state: 'closed' },
     })
 
     throwObserver = true
-    const deleted = await auth.api.deleteContact({
+    const deleted = await auth.api.deleteFeedback({
         body: { model: 'feedback', id: created.id, revision: 1 },
     })
     expect(deleted.hooks).toEqual({ status: 'failed', failed: ['delete.after'] })
@@ -1487,30 +1490,30 @@ it('logs after-hook failures via context logger and delivers operation in onHook
         { model: 'feedback', operation: 'delete', hook: 'delete.after', id: created.id },
     ])
     expect(loggedErrors.map((entry) => entry.message)).toEqual([
-        'better-contact after hook failed',
-        'better-contact after hook failed',
-        'better-contact after hook failed',
-        'better-contact onHookError failed',
+        'better-feedback after hook failed',
+        'better-feedback after hook failed',
+        'better-feedback after hook failed',
+        'better-feedback onHookError failed',
     ])
 })
 
 it('separates rateLimitScope across top-level, defaults, and models without disturbing idempotency.anonymousScope', async () => {
     expect(() =>
-        contact({
+        feedback({
             rateLimitScope: 'bad' as never,
             models: { feedback: { fields: { text: { type: 'string' } }, states: { open: { default: true } } } },
         }),
     ).toThrow(/rateLimitScope/u)
 
     expect(() =>
-        contact({
+        feedback({
             defaults: { rateLimitScope: 'bad' as never },
             models: { feedback: { fields: { text: { type: 'string' } }, states: { open: { default: true } } } },
         }),
     ).toThrow(/rateLimitScope/u)
 
     expect(() =>
-        contact({
+        feedback({
             models: {
                 feedback: {
                     rateLimitScope: 'bad' as never,
@@ -1559,17 +1562,17 @@ it('separates rateLimitScope across top-level, defaults, and models without dist
     cleanups.push(app.close)
 
     // Unkeyed model uses defaults.rateLimitScope per actor.
-    await app.auth.api.createContact({
+    await app.auth.api.createFeedback({
         headers: new Headers({ 'x-default-ip': 'ip-1' }),
         body: { model: 'inherited', data: { text: 'a' } },
     })
     await expect(
-        app.auth.api.createContact({
+        app.auth.api.createFeedback({
             headers: new Headers({ 'x-default-ip': 'ip-1' }),
             body: { model: 'inherited', data: { text: 'b' } },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
-    await app.auth.api.createContact({
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
+    await app.auth.api.createFeedback({
         headers: new Headers({ 'x-default-ip': 'ip-2' }),
         body: { model: 'inherited', data: { text: 'c' } },
     })
@@ -1577,7 +1580,7 @@ it('separates rateLimitScope across top-level, defaults, and models without dist
     // Per-model rateLimitScope overrides defaults/idempotency for rate limiting while keeping idempotency scoped by anonymousScope.
     const sameVisitorNewIp = new Headers({ 'x-visitor-token': 'visitor-1', 'x-rate-ip': '198.51.100.1' })
     const key1 = 'split-scope-key-0001'
-    const first = await app.auth.api.createContact({
+    const first = await app.auth.api.createFeedback({
         headers: sameVisitorNewIp,
         body: { model: 'split_scopes', data: { text: 'hello' }, idempotencyKey: key1 },
     })
@@ -1585,21 +1588,21 @@ it('separates rateLimitScope across top-level, defaults, and models without dist
 
     // Same x-rate-ip with a different key hits rate limit even for a different visitor token.
     await expect(
-        app.auth.api.createContact({
+        app.auth.api.createFeedback({
             headers: new Headers({ 'x-visitor-token': 'visitor-2', 'x-rate-ip': '198.51.100.1' }),
             body: { model: 'split_scopes', data: { text: 'other' }, idempotencyKey: 'split-scope-key-0002' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
 
     // Different x-rate-ip with same visitor token replays idempotency key!
-    const replay = await app.auth.api.createContact({
+    const replay = await app.auth.api.createFeedback({
         headers: new Headers({ 'x-visitor-token': 'visitor-1', 'x-rate-ip': '198.51.100.2' }),
         body: { model: 'split_scopes', data: { text: 'hello' }, idempotencyKey: key1 },
     })
     expect(replay).toEqual({ model: 'split_scopes', id: first.id, accepted: true, replayed: true })
 
     // top_fallback inherits defaults.rateLimitScope (merged in mergeModelDefaults), falling back cleanly when null.
-    await app.auth.api.createContact({
+    await app.auth.api.createFeedback({
         headers: new Headers({ 'x-default-ip': 'ip-9' }),
         body: { model: 'top_fallback', data: { text: 'ok' } },
     })
@@ -1638,7 +1641,7 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
             },
         },
         plugins: [
-            contact({
+            feedback({
                 guard: composeGuards(() => {
                     guardCalls++
                 }, singleUseTurnstile),
@@ -1694,7 +1697,7 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
         'x-forwarded-for': '203.0.113.5, 10.0.0.1',
         'x-turnstile-token': 'one-time-token-1',
     })
-    const createdLead = await auth.api.createContact({
+    const createdLead = await auth.api.createFeedback({
         headers: leadHeaders,
         body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: leadKey },
     })
@@ -1702,41 +1705,41 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
     expect(guardCalls).toBe(1)
 
     // Retry with same single-use Turnstile token (already spent) succeeds as replay without running guard!
-    const replayedLead = await auth.api.createContact({
+    const replayedLead = await auth.api.createFeedback({
         headers: leadHeaders,
         body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: leadKey },
     })
     expect(replayedLead).toEqual({ model: 'lead', id: createdLead.id, accepted: true, replayed: true })
     expect(guardCalls).toBe(1)
 
-    // Mismatched payload with spent token runs guard and fails 403 CONTACT_TURNSTILE (closes existence oracle).
+    // Mismatched payload with spent token runs guard and fails 403 FEEDBACK_TURNSTILE (closes existence oracle).
     await expect(
-        auth.api.createContact({
+        auth.api.createFeedback({
             headers: leadHeaders,
             body: { model: 'lead', data: { email: 'bob@example.com' }, idempotencyKey: leadKey },
         }),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_TURNSTILE' } })
     expect(guardCalls).toBe(2)
 
     // Mismatched payload with a fresh valid Turnstile token passes guard and fails 409 CONFLICT.
     await expect(
-        auth.api.createContact({
+        auth.api.createFeedback({
             headers: new Headers({
                 'x-forwarded-for': '203.0.113.5, 10.0.0.1',
                 'x-turnstile-token': 'one-time-token-2',
             }),
             body: { model: 'lead', data: { email: 'bob@example.com' }, idempotencyKey: leadKey },
         }),
-    ).rejects.toMatchObject({ statusCode: 409, body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+    ).rejects.toMatchObject({ statusCode: 409, body: { code: 'FEEDBACK_IDEMPOTENCY_CONFLICT' } })
     expect(guardCalls).toBe(3)
 
-    // New key with already-spent Turnstile token fails 403 CONTACT_TURNSTILE.
+    // New key with already-spent Turnstile token fails 403 FEEDBACK_TURNSTILE.
     await expect(
-        auth.api.createContact({
+        auth.api.createFeedback({
             headers: leadHeaders,
             body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: 'lead-idempotency-key-0002' },
         }),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_TURNSTILE' } })
     expect(guardCalls).toBe(4)
 
     // 2. Setup users with roles for userInquiry and ticketWorkflow tests.
@@ -1752,70 +1755,70 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
     const adminHeaders = (await test.login({ userId: admin.id })).headers
 
     // userInquiry: owner can create, read, list own, update only while open; staff can read/transition/list all.
-    const inq = await auth.api.createContact({
+    const inq = await auth.api.createFeedback({
         headers: aliceHeaders,
         body: { model: 'inquiry', data: { subject: 'Help', body: 'Initial' }, idempotencyKey: 'inq-key-0000000001' },
     })
     await expect(
-        auth.api.readContact({ headers: bobHeaders, body: { model: 'inquiry', id: inq.id } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+        auth.api.readFeedback({ headers: bobHeaders, body: { model: 'inquiry', id: inq.id } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
 
-    const updatedOpen = await auth.api.updateContact({
+    const updatedOpen = await auth.api.updateFeedback({
         headers: aliceHeaders,
         body: { model: 'inquiry', id: inq.id, revision: 0, data: { body: 'Edited while open' } },
     })
     expect(updatedOpen).toMatchObject({ model: 'inquiry', record: { body: 'Edited while open' } })
 
-    await auth.api.transitionContact({
+    await auth.api.transitionFeedback({
         headers: supportHeaders,
         body: { model: 'inquiry', id: inq.id, revision: 1, state: 'answered' },
     })
     await expect(
-        auth.api.updateContact({
+        auth.api.updateFeedback({
             headers: aliceHeaders,
             body: { model: 'inquiry', id: inq.id, revision: 2, data: { body: 'Too late' } },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
 
     // ticketWorkflow: owner creates/reads/lists own, cannot update/transition; staff obeys transitionMap; only admin deletes.
-    const tkt = await auth.api.createContact({
+    const tkt = await auth.api.createFeedback({
         headers: aliceHeaders,
         body: { model: 'ticket', data: { title: 'Bug' }, idempotencyKey: 'tkt-key-0000000001' },
     })
     await expect(
-        auth.api.transitionContact({
+        auth.api.transitionFeedback({
             headers: aliceHeaders,
             body: { model: 'ticket', id: tkt.id, revision: 0, state: 'in_progress' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
 
     // Staff cannot jump open -> resolved directly or no-op open -> open.
     await expect(
-        auth.api.transitionContact({
+        auth.api.transitionFeedback({
             headers: supportHeaders,
             body: { model: 'ticket', id: tkt.id, revision: 0, state: 'resolved' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
     await expect(
-        auth.api.transitionContact({
+        auth.api.transitionFeedback({
             headers: supportHeaders,
             body: { model: 'ticket', id: tkt.id, revision: 0, state: 'open' },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
 
-    await auth.api.transitionContact({
+    await auth.api.transitionFeedback({
         headers: supportHeaders,
         body: { model: 'ticket', id: tkt.id, revision: 0, state: 'in_progress' },
     })
     await expect(
-        auth.api.deleteContact({ headers: supportHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+        auth.api.deleteFeedback({ headers: supportHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
     await expect(
-        auth.api.deleteContact({ headers: adminHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
+        auth.api.deleteFeedback({ headers: adminHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
     ).resolves.toMatchObject({ deleted: true })
 })
 
-it('returns 500 CONTACT_OUTPUT when present() output validation fails and enforces Origin/CSRF checks in setup()', async () => {
+it('returns 500 FEEDBACK_OUTPUT when present() output validation fails and enforces Origin/CSRF checks in setup()', async () => {
     let corruptOnRead = false
     const app = await setup({
         models: {
@@ -1847,18 +1850,18 @@ it('returns 500 CONTACT_OUTPUT when present() output validation fails and enforc
     })
     cleanups.push(app.close)
 
-    const created = await app.auth.api.createContact({
+    const created = await app.auth.api.createFeedback({
         body: { model: 'report', data: { code: 'valid' } },
     })
     corruptOnRead = true
 
-    await expect(app.auth.api.readContact({ body: { model: 'report', id: created.id } })).rejects.toMatchObject({
+    await expect(app.auth.api.readFeedback({ body: { model: 'report', id: created.id } })).rejects.toMatchObject({
         statusCode: 500,
-        body: { code: 'CONTACT_OUTPUT' },
+        body: { code: 'FEEDBACK_OUTPUT' },
     })
-    await expect(app.auth.api.listContacts({ body: { model: 'report' } })).rejects.toMatchObject({
+    await expect(app.auth.api.listFeedback({ body: { model: 'report' } })).rejects.toMatchObject({
         statusCode: 500,
-        body: { code: 'CONTACT_OUTPUT' },
+        body: { code: 'FEEDBACK_OUTPUT' },
     })
     expect((await app.request('read', { model: 'report', id: created.id })).status).toBe(500)
     expect((await app.request('list', { model: 'report' })).status).toBe(500)

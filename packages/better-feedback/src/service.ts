@@ -19,28 +19,28 @@ import {
     validateOmittedFields,
 } from './schema'
 import { lookupSubmission, resolveAnonymousScope, submissionToken, validateIdempotencyKey } from './submission'
-import type { ContactAdapter } from './submission'
+import type { FeedbackAdapter } from './submission'
 import type {
-    ContactAccessContext,
-    ContactAfterHook,
-    ContactHook,
-    ContactHookContext,
-    ContactHookResult,
-    ContactListQuery,
-    ContactModel,
-    ContactModels,
-    ContactOperation,
-    ContactOptions,
-    ContactScope,
-    ContactSession,
+    FeedbackAccessContext,
+    FeedbackAfterHook,
+    FeedbackHook,
+    FeedbackHookContext,
+    FeedbackHookResult,
+    FeedbackListQuery,
+    FeedbackModel,
+    FeedbackModels,
+    FeedbackOperation,
+    FeedbackOptions,
+    FeedbackScope,
+    FeedbackSession,
     StoredRecord,
 } from './types'
 
-type Actor = { session: ContactSession; headers: Headers }
+type Actor = { session: FeedbackSession; headers: Headers }
 type Target = { model: string; id: string; revision?: number | undefined }
-type NamedHook = readonly [string, ContactHook | undefined]
-type AfterNamedHook = readonly [ContactAfterHook, ContactHook | undefined]
-type ContactLogger = { error: (message: string, ...args: unknown[]) => void }
+type NamedHook = readonly [string, FeedbackHook | undefined]
+type AfterNamedHook = readonly [FeedbackAfterHook, FeedbackHook | undefined]
+type FeedbackLogger = { error: (message: string, ...args: unknown[]) => void }
 
 function isolated<T extends { headers: Headers }>(event: T): T {
     const copy: T = structuredClone({ ...event, headers: null })
@@ -48,31 +48,31 @@ function isolated<T extends { headers: Headers }>(event: T): T {
     return copy
 }
 
-function context<O extends ContactOperation>(
+function context<O extends FeedbackOperation>(
     actor: Actor,
     name: string,
     operation: O,
     record: StoredRecord | null,
     changes: Record<string, unknown> = {},
     targetState: string | null = null,
-): ContactAccessContext & { operation: O } {
+): FeedbackAccessContext & { operation: O } {
     return { ...actor, model: name, operation, record, changes, targetState }
 }
 
-async function validateModel(definition: ContactModel, candidate: Record<string, unknown>) {
+async function validateModel(definition: FeedbackModel, candidate: Record<string, unknown>) {
     if (!definition.validate) return
     let outcome: Awaited<ReturnType<(typeof definition.validate)['~standard']['validate']>>
     try {
         outcome = await definition.validate['~standard'].validate(structuredClone(candidate))
     } catch {
-        fail('VALIDATION', 'Contact model validation failed')
+        fail('VALIDATION', 'Feedback model validation failed')
     }
-    if (outcome.issues) fail('VALIDATION', outcome.issues[0]?.message || 'Contact model validation failed')
+    if (outcome.issues) fail('VALIDATION', outcome.issues[0]?.message || 'Feedback model validation failed')
 }
 
 async function authorize(
-    definition: ContactModel,
-    event: ContactAccessContext & { operation: Exclude<ContactOperation, 'list'> },
+    definition: FeedbackModel,
+    event: FeedbackAccessContext & { operation: Exclude<FeedbackOperation, 'list'> },
     managed = false,
 ) {
     if (managed) return
@@ -87,12 +87,12 @@ async function authorize(
         }
     }
     if (allowed !== true) {
-        if (event.record) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
-        fail('ACCESS_DENIED', 'Contact operation denied', 'FORBIDDEN')
+        if (event.record) fail('NOT_FOUND', 'Feedback record unavailable', 'NOT_FOUND')
+        fail('ACCESS_DENIED', 'Feedback operation denied', 'FORBIDDEN')
     }
 }
 
-async function before(hooks: NamedHook[], event: ContactHookContext) {
+async function before(hooks: NamedHook[], event: FeedbackHookContext) {
     for (const [, hook] of hooks) {
         if (!hook) continue
         try {
@@ -101,8 +101,8 @@ async function before(hooks: NamedHook[], event: ContactHookContext) {
         } catch (error) {
             if (error instanceof APIError) throw error
             throw new APIError('INTERNAL_SERVER_ERROR', {
-                code: 'CONTACT_HOOK_FAILED',
-                message: 'Contact before hook failed',
+                code: 'FEEDBACK_HOOK_FAILED',
+                message: 'Feedback before hook failed',
             })
         }
     }
@@ -110,9 +110,9 @@ async function before(hooks: NamedHook[], event: ContactHookContext) {
 
 async function result(
     name: string,
-    definition: ContactModel,
+    definition: FeedbackModel,
     record: StoredRecord,
-    hooks: ContactHookResult,
+    hooks: FeedbackHookResult,
     changed = true,
 ) {
     // Response validation also happens after persistence. An incompatible serializer must not invite resubmission.
@@ -139,30 +139,30 @@ async function result(
     }
 }
 
-async function find(adapter: ContactAdapter, target: Target) {
+async function find(adapter: FeedbackAdapter, target: Target) {
     const record = await adapter.findOne<StoredRecord>({
         model: tableName(target.model),
         where: [{ field: 'id', value: target.id }],
     })
-    if (!record) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
+    if (!record) fail('NOT_FOUND', 'Feedback record unavailable', 'NOT_FOUND')
     return record
 }
 
 function revision(target: Target, record: StoredRecord) {
     if (target.revision !== record.revision)
-        fail('CONFLICT', 'Contact revision changed; reload before retrying', 'CONFLICT')
+        fail('CONFLICT', 'Feedback revision changed; reload before retrying', 'CONFLICT')
     return [
         { field: 'id', value: record.id },
         { field: 'revision', value: record.revision },
     ] satisfies Where[]
 }
 
-function scope(definition: ContactModel, value: unknown): Where[] {
+function scope(definition: FeedbackModel, value: unknown): Where[] {
     if (!object(value) || Object.keys(value).length !== 1 || !Array.isArray(value.where) || value.where.length > 20)
         fail('SCOPE', 'List policy must return a bounded declarative AND scope', 'FORBIDDEN')
     const fields = recordFields(definition.fields)
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every term is checked below before becoming a DB predicate.
-    return (value as ContactScope).where.map((term) => {
+    return (value as FeedbackScope).where.map((term) => {
         if (
             !object(term) ||
             Object.keys(term).some((key) => !['field', 'operator', 'value'].includes(key)) ||
@@ -206,19 +206,19 @@ function scope(definition: ContactModel, value: unknown): Where[] {
     })
 }
 
-export function createService<M extends ContactModels>(options: ContactOptions<M>) {
+export function createService<M extends FeedbackModels>(options: FeedbackOptions<M>) {
     if (options.rateLimitScope !== undefined && typeof options.rateLimitScope !== 'function')
-        throw new Error('Unsupported contact rateLimitScope configuration')
+        throw new Error('Unsupported feedback rateLimitScope configuration')
     for (const definition of Object.values(options.models)) validateList(definition)
     const maxBytes = options.limits?.maxBytes ?? 16_384
     const maxPage = options.limits?.maxPage ?? 100
     const maxBulk = options.limits?.maxBulk ?? 50
     const createsPerMinute = options.limits?.createsPerMinute ?? 60
     for (const limit of [maxBytes, maxPage, maxBulk])
-        if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Contact limits must be positive integers')
+        if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Feedback limits must be positive integers')
     if (createsPerMinute !== false && (!Number.isSafeInteger(createsPerMinute) || createsPerMinute < 1))
-        throw new Error('Contact limits must be positive integers')
-    if (maxPage > 1000 || maxBulk > 100) throw new Error('Contact page/bulk limits exceed supported bounds')
+        throw new Error('Feedback limits must be positive integers')
+    if (maxPage > 1000 || maxBulk > 100) throw new Error('Feedback page/bulk limits exceed supported bounds')
     // Bounded by configured models, covering direct API and HTTP alike. Apps can add a distributed guard.
     const windows = new Map<string, { start: number; count: number }>()
     function checkRateLimit(bucket: string, now: number) {
@@ -229,18 +229,18 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         const window = windows.get(bucket)
         if (!window || now - window.start >= 60_000) windows.set(bucket, { start: now, count: 1 })
         else if (window.count >= createsPerMinute)
-            fail('RATE_LIMIT', 'Contact submission limit reached', 'TOO_MANY_REQUESTS')
+            fail('RATE_LIMIT', 'Feedback submission limit reached', 'TOO_MANY_REQUESTS')
         else window.count++
     }
-    function model(name: string): ContactModel {
-        if (!Object.hasOwn(options.models, name)) fail('MODEL', 'Unknown contact model')
+    function model(name: string): FeedbackModel {
+        if (!Object.hasOwn(options.models, name)) fail('MODEL', 'Unknown feedback model')
         return options.models[name]!
     }
     async function after(
         hooks: readonly AfterNamedHook[],
-        event: ContactHookContext,
-        logger?: ContactLogger,
-    ): Promise<ContactHookResult> {
+        event: FeedbackHookContext,
+        logger?: FeedbackLogger,
+    ): Promise<FeedbackHookResult> {
         let ran = 0
         const failed: string[] = []
         for (const [name, hook] of hooks) {
@@ -252,7 +252,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             } catch (error) {
                 failed.push(name)
                 const id = event.record?.id ?? event.previous?.id ?? null
-                logger?.error('better-contact after hook failed', {
+                logger?.error('better-feedback after hook failed', {
                     model: event.model,
                     operation: event.operation,
                     id,
@@ -269,7 +269,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                     })
                 } catch (observerError) {
                     /* Observability failures do not change the persisted result. */
-                    logger?.error('better-contact onHookError failed', {
+                    logger?.error('better-feedback onHookError failed', {
                         model: event.model,
                         operation: event.operation,
                         id,
@@ -285,7 +285,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         }
     }
     async function create(
-        adapter: ContactAdapter,
+        adapter: FeedbackAdapter,
         actor: Actor,
         body: {
             model: string
@@ -295,12 +295,12 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             state?: string | undefined
         },
         managed = false,
-        logger?: ContactLogger,
+        logger?: FeedbackLogger,
     ) {
         const definition = model(body.model)
         const defaultState = Object.entries(definition.states).find(([, value]) => value.default === true)![0]
         const state = managed && body.state !== undefined ? body.state : defaultState
-        if (!Object.hasOwn(definition.states, state)) fail('STATE', 'Unknown contact state')
+        if (!Object.hasOwn(definition.states, state)) fail('STATE', 'Unknown feedback state')
         const keyed = definition.idempotency !== false
         if (!keyed && body.idempotencyKey !== undefined)
             fail('IDEMPOTENCY_DISABLED', 'This model disables submission keys')
@@ -360,7 +360,11 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         )
         const fingerprint = token
             ? 'v1:' +
-              (await digest(['contact-content-v1', submitted, ...(managed && body.state !== undefined ? [state] : [])]))
+              (await digest([
+                  'feedback-content-v1',
+                  submitted,
+                  ...(managed && body.state !== undefined ? [state] : []),
+              ]))
             : null
         const matchesExisting =
             existing !== null && existing.submissionToken === token && existing.submissionFingerprint === fingerprint
@@ -389,7 +393,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             if (replayError !== null || permitted !== true || !matched) {
                 if (!managed && !guardRan) await options.guard?.(isolated(event))
                 if (replayError !== null) throw replayError
-                if (permitted !== true) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
+                if (permitted !== true) fail('NOT_FOUND', 'Feedback record unavailable', 'NOT_FOUND')
                 fail(
                     'IDEMPOTENCY_CONFLICT',
                     'Submission key was used with different content or normalization version',
@@ -415,7 +419,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             )
             resolved = normalizeFieldValue(field, resolved)
             if (!storageValue(field, resolved))
-                fail('FIELDS', 'Contact value is incompatible with its native storage type')
+                fail('FIELDS', 'Feedback value is incompatible with its native storage type')
             if (resolved !== undefined) data[key] = resolved
         }
         checkSize(data, maxBytes)
@@ -470,7 +474,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             replayed: false as const,
         }
     }
-    async function read(adapter: ContactAdapter, actor: Actor, body: Target, logger?: ContactLogger) {
+    async function read(adapter: FeedbackAdapter, actor: Actor, body: Target, logger?: FeedbackLogger) {
         const definition = model(body.model)
         const record = await find(adapter, body)
         const event = { ...context(actor, body.model, 'read', record), previous: null }
@@ -481,11 +485,11 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         return { model: body.model, record: output, hooks }
     }
     async function list(
-        adapter: ContactAdapter,
+        adapter: FeedbackAdapter,
         actor: Actor,
-        body: { model: string } & ContactListQuery,
+        body: { model: string } & FeedbackListQuery,
         serial = false,
-        logger?: ContactLogger,
+        logger?: FeedbackLogger,
     ) {
         const definition = model(body.model)
         const policy = definition.access?.list
@@ -499,7 +503,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                 allowed = false
             }
         }
-        if (allowed === false || allowed === undefined) fail('ACCESS_DENIED', 'Contact operation denied', 'FORBIDDEN')
+        if (allowed === false || allowed === undefined) fail('ACCESS_DENIED', 'Feedback operation denied', 'FORBIDDEN')
         const where = scope(definition, allowed)
         await before([['list.before', definition.hooks?.list?.before]], event)
         const page = await listRecords(adapter, definition, body.model, body, where, maxPage, serial)
@@ -507,16 +511,16 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         return { ...page, hooks }
     }
     async function mutate(
-        adapter: ContactAdapter,
+        adapter: FeedbackAdapter,
         actor: Actor,
         operation: 'update' | 'transition' | 'delete',
         body: Target & { data?: unknown; state?: string | undefined },
         managed = false,
-        logger?: ContactLogger,
+        logger?: FeedbackLogger,
     ) {
         const definition = model(body.model)
         if (operation === 'transition' && (!body.state || !Object.hasOwn(definition.states, body.state)))
-            fail('STATE', 'Unknown contact state')
+            fail('STATE', 'Unknown feedback state')
         let changes =
             operation === 'update' ? await prepare(definition.fields, body.data, 'update', managed, maxBytes) : {}
         const record = await find(adapter, body)
@@ -534,7 +538,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         if (operation === 'delete') {
             await before([['delete.before', definition.hooks?.delete?.before]], { ...event, previous })
             const deleted = await adapter.consumeOne<StoredRecord>({ model: tableName(body.model), where })
-            if (!deleted) fail('CONFLICT', 'Contact revision changed; reload before retrying', 'CONFLICT')
+            if (!deleted) fail('CONFLICT', 'Feedback revision changed; reload before retrying', 'CONFLICT')
             return {
                 deleted: true as const,
                 hooks: await after(
@@ -565,7 +569,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             increment: { revision: 1 },
             set: { ...changes, ...(operation === 'transition' ? { state: body.state } : {}), updatedAt: new Date() },
         })
-        if (!saved) fail('CONFLICT', 'Contact revision changed; reload before retrying', 'CONFLICT')
+        if (!saved) fail('CONFLICT', 'Feedback revision changed; reload before retrying', 'CONFLICT')
         const afterHooks: AfterNamedHook[] =
             operation === 'transition'
                 ? [

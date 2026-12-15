@@ -1,43 +1,43 @@
 import type {
-    ContactDefinition,
-    ContactHookResult,
-    ContactInput,
-    ContactListQuery,
-    ContactRecord,
-    ContactScopeTerm,
+    FeedbackDefinition,
+    FeedbackHookResult,
+    FeedbackInput,
+    FeedbackListQuery,
+    FeedbackRecord,
+    FeedbackScopeTerm,
 } from './types'
 
-export type ContactError = {
+export type FeedbackError = {
     code?: string | undefined
     message?: string | undefined
     status?: number | undefined
     statusText?: string | undefined
 }
 
-export type ContactFetchResponse<T> = { data: T; error: null } | { data: null; error: ContactError }
+export type FeedbackFetchResponse<T> = { data: T; error: null } | { data: null; error: FeedbackError }
 
-export type NormalizedCreateResult<D = ContactDefinition, K extends string = string> = {
+export type NormalizedCreateResult<D = FeedbackDefinition, K extends string = string> = {
     model: K
     id: string
     accepted: true
     replayed: boolean
     revision: number | null
-    record: (D extends ContactDefinition ? ContactRecord<D> : D) | null
+    record: (D extends FeedbackDefinition ? FeedbackRecord<D> : D) | null
     output: 'ok' | 'failed' | null
-    hooks: ContactHookResult | null
+    hooks: FeedbackHookResult | null
 }
 
-export type ContactSubmitterOptions = {
+export type FeedbackSubmitterOptions = {
     generateKey?: (() => string) | undefined
 }
 
-export type ContactSubmitter<
-    D = ContactDefinition,
+export type FeedbackSubmitter<
+    D = FeedbackDefinition,
     K extends string = string,
-    TInput = D extends ContactDefinition ? ContactInput<D['fields']> : Record<string, unknown>,
+    TInput = D extends FeedbackDefinition ? FeedbackInput<D['fields']> : Record<string, unknown>,
 > = {
     readonly pendingKey: string | null
-    submit: (data: TInput) => Promise<ContactFetchResponse<NormalizedCreateResult<D, K>>>
+    submit: (data: TInput) => Promise<FeedbackFetchResponse<NormalizedCreateResult<D, K>>>
     reset: () => void
 }
 
@@ -48,7 +48,7 @@ type RawCreateResult<K extends string = string, R = unknown> =
           revision: number
           record: R | null
           output: 'ok' | 'failed'
-          hooks: ContactHookResult
+          hooks: FeedbackHookResult
           changed: boolean
           accepted: true
           replayed: false
@@ -116,7 +116,7 @@ function canonicalSignature(value: unknown): string {
 }
 
 function normalizeCreateResult<D, K extends string>(
-    raw: RawCreateResult<K, D extends ContactDefinition ? ContactRecord<D> : D>,
+    raw: RawCreateResult<K, D extends FeedbackDefinition ? FeedbackRecord<D> : D>,
 ): NormalizedCreateResult<D, K> {
     if (raw.replayed) {
         return {
@@ -151,32 +151,33 @@ type CreateInputData<Fn> = Fn extends (input: infer Arg, ...rest: never[]) => un
 type CreateResultFromFn<Fn> = Fn extends (
     input: never,
     fetchOptions?: { throw?: false },
-) => Promise<ContactFetchResponse<infer R>>
+) => Promise<FeedbackFetchResponse<infer R>>
     ? R
-    : Fn extends (...args: never[]) => Promise<ContactFetchResponse<infer R>>
+    : Fn extends (...args: never[]) => Promise<FeedbackFetchResponse<infer R>>
       ? R
       : RawCreateResult
 
 /** Manages idempotency key lifecycle, identical-retry key reuse, field-edit key rotation, and in-flight deduplication. */
-export function createContactSubmitter<
-    Fn extends (input: { data: never; idempotencyKey: string }) => Promise<ContactFetchResponse<RawCreateResult>>,
+export function createFeedbackSubmitter<
+    Fn extends (input: { data: never; idempotencyKey: string }) => Promise<FeedbackFetchResponse<RawCreateResult>>,
 >(
     createFn: Fn,
-    options?: ContactSubmitterOptions,
-): ContactSubmitter<
+    options?: FeedbackSubmitterOptions,
+): FeedbackSubmitter<
     ExtractResultRecord<CreateResultFromFn<Fn>>,
     ExtractResultModel<CreateResultFromFn<Fn>>,
     CreateInputData<Fn>
 >
-export function createContactSubmitter(
-    createFn: (input: { data: never; idempotencyKey: string }) => Promise<ContactFetchResponse<RawCreateResult>>,
-    options?: ContactSubmitterOptions,
-): ContactSubmitter<unknown, string, unknown> {
+export function createFeedbackSubmitter(
+    createFn: (input: { data: never; idempotencyKey: string }) => Promise<FeedbackFetchResponse<RawCreateResult>>,
+    options?: FeedbackSubmitterOptions,
+): FeedbackSubmitter<unknown, string, unknown> {
     const generateKey = options?.generateKey ?? (() => crypto.randomUUID())
     type Normalized = NormalizedCreateResult<unknown>
     let activeKey: string | null = null
     let activeSignature: string | null = null
-    let inFlight: { signature: string; promise: Promise<ContactFetchResponse<Normalized>>; token: object } | null = null
+    let inFlight: { signature: string; promise: Promise<FeedbackFetchResponse<Normalized>>; token: object } | null =
+        null
     const clearInFlight = (token: object) => {
         if (inFlight?.token === token) {
             inFlight = null
@@ -196,7 +197,7 @@ export function createContactSubmitter(
                 return Promise.resolve({
                     data: null,
                     error: {
-                        code: 'CONTACT_SUBMISSION_IN_FLIGHT',
+                        code: 'FEEDBACK_SUBMISSION_IN_FLIGHT',
                         status: 409,
                         message: 'A different submission is already in progress',
                     },
@@ -205,19 +206,19 @@ export function createContactSubmitter(
             if (activeKey === null || activeSignature !== signature) {
                 const candidate = generateKey()
                 if (!keyPattern.test(candidate)) {
-                    throw new Error('Contact submitter idempotencyKey must be 16-128 ASCII [A-Za-z0-9_-] characters')
+                    throw new Error('Feedback submitter idempotencyKey must be 16-128 ASCII [A-Za-z0-9_-] characters')
                 }
                 activeKey = candidate
                 activeSignature = signature
             }
             const keyForAttempt = activeKey
             const attemptToken = {}
-            const pending = (async (): Promise<ContactFetchResponse<Normalized>> => {
+            const pending = (async (): Promise<FeedbackFetchResponse<Normalized>> => {
                 try {
                     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Public overloads enforce exact TInput compatibility with createFn.
                     const response = await createFn({ data: data as never, idempotencyKey: keyForAttempt })
                     if (response.error !== null) {
-                        if (response.error.code === 'CONTACT_IDEMPOTENCY_CONFLICT' && activeKey === keyForAttempt) {
+                        if (response.error.code === 'FEEDBACK_IDEMPOTENCY_CONFLICT' && activeKey === keyForAttempt) {
                             activeKey = null
                             activeSignature = null
                         }
@@ -233,8 +234,8 @@ export function createContactSubmitter(
                     return {
                         data: null,
                         error: {
-                            code: 'CONTACT_REQUEST_FAILED',
-                            message: error instanceof Error ? error.message : 'Contact submission failed',
+                            code: 'FEEDBACK_REQUEST_FAILED',
+                            message: error instanceof Error ? error.message : 'Feedback submission failed',
                         },
                     }
                 } finally {
@@ -252,33 +253,33 @@ export function createContactSubmitter(
     }
 }
 
-export type ContactConflictPolicy<D = ContactDefinition> = {
+export type FeedbackConflictPolicy<D = FeedbackDefinition> = {
     onConflict: 'reload' | 'retry'
     read: (target: { id: string }) => Promise<
-        ContactFetchResponse<{
-            record: D extends ContactDefinition ? ContactRecord<D> : D
+        FeedbackFetchResponse<{
+            record: D extends FeedbackDefinition ? FeedbackRecord<D> : D
         }>
     >
-    retryIf?: ((latest: D extends ContactDefinition ? ContactRecord<D> : D) => boolean | Promise<boolean>) | undefined
+    retryIf?: ((latest: D extends FeedbackDefinition ? FeedbackRecord<D> : D) => boolean | Promise<boolean>) | undefined
 }
 
-export type ContactMutateOutcome<TData, D = ContactDefinition> = {
+export type FeedbackMutateOutcome<TData, D = FeedbackDefinition> = {
     data: TData | null
-    error: ContactError | null
+    error: FeedbackError | null
     conflict: boolean
-    latest: (D extends ContactDefinition ? ContactRecord<D> : D) | null
+    latest: (D extends FeedbackDefinition ? FeedbackRecord<D> : D) | null
 }
 
-function isConflictError(error: ContactError): boolean {
-    return error.status === 409 || error.code === 'CONTACT_CONFLICT'
+function isConflictError(error: FeedbackError): boolean {
+    return error.status === 409 || error.code === 'FEEDBACK_CONFLICT'
 }
 
 /** Runs an optimistic-locked mutation with optional conflict reload or conditional single retry. */
-export async function mutateContactRecord<TData, D = ContactDefinition>(
+export async function mutateFeedbackRecord<TData, D = FeedbackDefinition>(
     record: { id: string; revision: number },
-    mutateFn: (target: { id: string; revision: number }) => Promise<ContactFetchResponse<TData>>,
-    conflictPolicy?: ContactConflictPolicy<D>,
-): Promise<ContactMutateOutcome<TData, D>> {
+    mutateFn: (target: { id: string; revision: number }) => Promise<FeedbackFetchResponse<TData>>,
+    conflictPolicy?: FeedbackConflictPolicy<D>,
+): Promise<FeedbackMutateOutcome<TData, D>> {
     const first = await mutateFn({ id: record.id, revision: record.revision })
     if (first.error === null) {
         return { data: first.data, error: null, conflict: false, latest: null }
@@ -309,8 +310,8 @@ export async function mutateContactRecord<TData, D = ContactDefinition>(
         if (retried.data !== null && typeof retried.data === 'object' && 'record' in retried.data) {
             const retriedRecord = retried.data.record
             if (retriedRecord !== null && retriedRecord !== undefined) {
-                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Successful mutation responses returning a record match ContactRecord<D>.
-                updatedLatest = retriedRecord as D extends ContactDefinition ? ContactRecord<D> : D
+                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Successful mutation responses returning a record match FeedbackRecord<D>.
+                updatedLatest = retriedRecord as D extends FeedbackDefinition ? FeedbackRecord<D> : D
             }
         }
         return { data: retried.data, error: null, conflict: false, latest: updatedLatest }
@@ -318,13 +319,13 @@ export async function mutateContactRecord<TData, D = ContactDefinition>(
     return { data: null, error: retried.error, conflict: isConflictError(retried.error), latest }
 }
 
-export type ContactBulkItemInput = {
+export type FeedbackBulkItemInput = {
     operation: 'update' | 'transition' | 'delete'
     id: string
     state?: string | undefined
 }
 
-export type ContactBulkEntryResult<R> =
+export type FeedbackBulkEntryResult<R> =
     | {
           status: 'success'
           result:
@@ -344,7 +345,7 @@ export type ContactBulkEntryResult<R> =
           error: { code: string; message: string }
       }
 
-export type ContactBulkApplyResult<R> = {
+export type FeedbackBulkApplyResult<R> = {
     records: R[]
     conflictIds: string[]
     outputFailedIds: string[]
@@ -352,11 +353,11 @@ export type ContactBulkApplyResult<R> = {
 }
 
 /** Positionally reconciles an ordered `bulk` response into an immutable copy of `records`. */
-export function applyContactBulkResult<R extends { id: string; revision: number; state?: string }>(
+export function applyFeedbackBulkResult<R extends { id: string; revision: number; state?: string }>(
     records: readonly R[],
-    items: readonly ContactBulkItemInput[],
-    bulkResult: { results: readonly ContactBulkEntryResult<R>[] },
-): ContactBulkApplyResult<R> {
+    items: readonly FeedbackBulkItemInput[],
+    bulkResult: { results: readonly FeedbackBulkEntryResult<R>[] },
+): FeedbackBulkApplyResult<R> {
     if (items.length !== bulkResult.results.length) {
         throw new RangeError(
             `Bulk items length (${items.length}) does not match bulk results length (${bulkResult.results.length})`,
@@ -376,7 +377,7 @@ export function applyContactBulkResult<R extends { id: string; revision: number;
                 throw new RangeError(`Bulk failure ID mismatch at index ${i}: expected ${item.id}, got ${entry.id}`)
             }
             failures.push({ id: entry.id, code: entry.error.code, message: entry.error.message })
-            if (entry.error.code === 'CONTACT_CONFLICT' && !conflictSeen.has(entry.id)) {
+            if (entry.error.code === 'FEEDBACK_CONFLICT' && !conflictSeen.has(entry.id)) {
                 conflictSeen.add(entry.id)
                 conflictIds.push(entry.id)
             }
@@ -421,29 +422,29 @@ export function applyContactBulkResult<R extends { id: string; revision: number;
     return { records: next, conflictIds, outputFailedIds, failures }
 }
 
-type IsWideDefinition<D extends ContactDefinition> = string extends keyof D['fields'] ? true : false
-type ListFilters<D extends ContactDefinition> =
+type IsWideDefinition<D extends FeedbackDefinition> = string extends keyof D['fields'] ? true : false
+type ListFilters<D extends FeedbackDefinition> =
     IsWideDefinition<D> extends true
         ? string
         : D extends { list: { filters: readonly (infer F extends string)[] } }
           ? F
           : never
-type ListOrderBy<D extends ContactDefinition> =
+type ListOrderBy<D extends FeedbackDefinition> =
     IsWideDefinition<D> extends true
         ? string
         : D extends { list: { orderBy: readonly (infer O extends string)[] } }
           ? O | 'id'
           : 'id'
-type ListSearch<D extends ContactDefinition> =
+type ListSearch<D extends FeedbackDefinition> =
     IsWideDefinition<D> extends true
         ? string
         : D extends { list: { search: readonly (infer S extends string)[] } }
           ? S
           : never
-type ListCount<D extends ContactDefinition> =
+type ListCount<D extends FeedbackDefinition> =
     IsWideDefinition<D> extends true ? boolean : D extends { list: { count: true } } ? boolean : false
 
-export type ContactFilterMapValue =
+export type FeedbackFilterMapValue =
     | string
     | number
     | boolean
@@ -453,18 +454,18 @@ export type ContactFilterMapValue =
     | readonly number[]
     | undefined
 
-export type ContactFriendlyScopeTerm<F extends string = string> = Omit<ContactScopeTerm, 'field'> & {
+export type FeedbackFriendlyScopeTerm<F extends string = string> = Omit<FeedbackScopeTerm, 'field'> & {
     field: F
 }
 
-export type ContactFriendlyListQuery<D extends ContactDefinition = ContactDefinition> = {
+export type FeedbackFriendlyListQuery<D extends FeedbackDefinition = FeedbackDefinition> = {
     cursor?: string | null | undefined
     limit?: number | undefined
     filters?:
         | ([ListFilters<D>] extends [never]
               ? never
-              : | readonly ContactFriendlyScopeTerm<ListFilters<D>>[]
-                | Partial<Record<ListFilters<D>, ContactFilterMapValue>>)
+              : | readonly FeedbackFriendlyScopeTerm<ListFilters<D>>[]
+                | Partial<Record<ListFilters<D>, FeedbackFilterMapValue>>)
         | undefined
     orderBy?: { field: ListOrderBy<D>; direction: 'asc' | 'desc' } | undefined
     search?: ([ListSearch<D>] extends [never] ? never : { field: ListSearch<D>; term: string }) | undefined
@@ -490,11 +491,11 @@ function isFilterArrayValue(value: unknown): value is readonly string[] | readon
 }
 
 /** Normalizes flat filter maps, strips wildcard characters in `search.term`, and omits empty/undefined keys. */
-export function buildContactListQuery<D extends ContactDefinition = ContactDefinition>(
-    query?: ContactFriendlyListQuery<D>,
-): ContactListQuery {
+export function buildFeedbackListQuery<D extends FeedbackDefinition = FeedbackDefinition>(
+    query?: FeedbackFriendlyListQuery<D>,
+): FeedbackListQuery {
     if (!query) return {}
-    const out: ContactListQuery = {}
+    const out: FeedbackListQuery = {}
     if (typeof query.cursor === 'string') {
         const cursor = query.cursor.trim()
         if (cursor.length > 0) out.cursor = cursor
@@ -503,7 +504,7 @@ export function buildContactListQuery<D extends ContactDefinition = ContactDefin
         out.limit = query.limit
     }
     if (query.filters !== undefined) {
-        const normalizedFilters: ContactScopeTerm[] = []
+        const normalizedFilters: FeedbackScopeTerm[] = []
         if (Array.isArray(query.filters)) {
             for (const term of query.filters) {
                 if (term === undefined) continue

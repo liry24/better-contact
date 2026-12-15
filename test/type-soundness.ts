@@ -4,27 +4,27 @@ import * as v from 'valibot'
 import * as z from 'zod'
 
 import {
-    applyContactBulkResult,
-    buildContactListQuery,
-    contactClient,
-    contactDateHeader,
-    createContactSubmitter,
-    mutateContactRecord,
-} from '../packages/better-contact/src/client'
+    applyFeedbackBulkResult,
+    buildFeedbackListQuery,
+    feedbackClient,
+    feedbackDateHeader,
+    createFeedbackSubmitter,
+    mutateFeedbackRecord,
+} from '../packages/better-feedback/src/client'
 import type {
-    ContactCreateChanges as ClientContactCreateChanges,
-    ContactFriendlyListQuery,
-    ContactSubmitter,
+    FeedbackCreateChanges as ClientFeedbackCreateChanges,
+    FeedbackFriendlyListQuery,
+    FeedbackSubmitter,
     NormalizedCreateResult,
-} from '../packages/better-contact/src/client'
-import { contactQueryClient } from '../packages/better-contact/src/client-query'
-import type { ContactListQueryView, ContactQueryOptions } from '../packages/better-contact/src/client-query'
+} from '../packages/better-feedback/src/client'
+import { feedbackQueryClient } from '../packages/better-feedback/src/client-query'
+import type { FeedbackListQueryView, FeedbackQueryOptions } from '../packages/better-feedback/src/client-query'
 import {
     allowAllScope,
     composeGuards,
-    contact,
-    contactDateHeader as serverContactDateHeader,
-    contactPolicy,
+    feedback,
+    feedbackDateHeader as serverFeedbackDateHeader,
+    feedbackPolicy,
     defineStates,
     hmacAnonymousScope,
     mergeModelDefaults,
@@ -34,31 +34,31 @@ import {
     turnstileGuard,
     userInquiry,
     userReference,
-} from '../packages/better-contact/src/index'
+} from '../packages/better-feedback/src/index'
 import type {
-    ContactAfterHook,
-    ContactAnonymousScopeResolver,
-    ContactCreateBody,
-    ContactCreateChanges,
-    ContactHook,
-    ContactHookStatus,
-    ContactInput,
-    ContactJsonValue,
-    ContactListPolicy,
-    ContactListQuery,
-    ContactMaintenanceBody,
-    ContactModel,
-    ContactModelDefaults,
-    ContactModels,
-    ContactOperation,
-    ContactOptions,
-    ContactPolicy,
-    ContactRecord,
-    ContactResolveContext,
-    ContactScopeTerm,
-    ContactSession,
-    ContactUpdateBody,
-} from '../packages/better-contact/src/index'
+    FeedbackAfterHook,
+    FeedbackAnonymousScopeResolver,
+    FeedbackCreateBody,
+    FeedbackCreateChanges,
+    FeedbackHook,
+    FeedbackHookStatus,
+    FeedbackInput,
+    FeedbackJsonValue,
+    FeedbackListPolicy,
+    FeedbackListQuery,
+    FeedbackMaintenanceBody,
+    FeedbackModel,
+    FeedbackModelDefaults,
+    FeedbackModels,
+    FeedbackOperation,
+    FeedbackOptions,
+    FeedbackPolicy,
+    FeedbackRecord,
+    FeedbackResolveContext,
+    FeedbackScopeTerm,
+    FeedbackSession,
+    FeedbackUpdateBody,
+} from '../packages/better-feedback/src/index'
 
 type IsAny<T> = 0 extends 1 & T ? true : false
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Generic function comparison detects exact type equality, including any widening.
@@ -67,7 +67,7 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ?
 const assertType = <_T extends true>() => {}
 const auth = betterAuth({
     plugins: [
-        contact({
+        feedback({
             limits: { createsPerMinute: false },
             guard(event) {
                 assertType<Equal<IsAny<typeof event>, false>>()
@@ -75,8 +75,8 @@ const auth = betterAuth({
             },
             onHookError(event) {
                 assertType<Equal<typeof event.model, 'feedback' | 'inquiry' | 'abuse_report'>>()
-                assertType<Equal<typeof event.operation, ContactOperation>>()
-                assertType<Equal<typeof event.hook, ContactAfterHook>>()
+                assertType<Equal<typeof event.operation, FeedbackOperation>>()
+                assertType<Equal<typeof event.hook, FeedbackAfterHook>>()
             },
             rateLimitScope: ({ headers }) => headers.get('x-ip'),
             models: {
@@ -93,7 +93,7 @@ const auth = betterAuth({
                         resolvedSource: {
                             type: 'string',
                             input: false,
-                            resolve: (ctx: ContactResolveContext) => {
+                            resolve: (ctx: FeedbackResolveContext) => {
                                 assertType<Equal<IsAny<typeof ctx>, false>>()
                                 assertType<Equal<typeof ctx.operation, 'create'>>()
                                 return ctx.headers.get('x-source') ?? 'direct'
@@ -193,13 +193,13 @@ const auth = betterAuth({
                                 assertType<Equal<typeof event.record.hidden, string>>()
                                 // Adapter output has run; response validation has not run in this hook.
                                 assertType<Equal<typeof event.record.encoded, number | null | undefined>>()
-                                assertType<Equal<typeof event.record.serialized, ContactJsonValue>>()
+                                assertType<Equal<typeof event.record.serialized, FeedbackJsonValue>>()
                                 assertType<Equal<typeof event.record.encodedDate, Date | string | null | undefined>>()
                                 assertType<
                                     Equal<typeof event.record.encodedBoolean, number | boolean | null | undefined>
                                 >()
                                 // Auth self-reference is supported without a manually imported context.
-                                const page = await auth.api.listContacts({ body: { model: 'inquiry' } })
+                                const page = await auth.api.listFeedback({ body: { model: 'inquiry' } })
                                 assertType<Equal<IsAny<typeof page>, false>>()
                                 if (page.model === 'inquiry') {
                                     const question: string | undefined = page.records[0]?.question
@@ -237,12 +237,12 @@ const auth = betterAuth({
         }),
     ],
 })
-const client = createAuthClient({ plugins: [contactClient<typeof auth>()] })
-const defaultClient = createAuthClient({ plugins: [contactClient()] })
+const client = createAuthClient({ plugins: [feedbackClient<typeof auth>()] })
+const defaultClient = createAuthClient({ plugins: [feedbackClient()] })
 const readonlyAuth = {
     options: {
         plugins: [
-            contact({
+            feedback({
                 models: {
                     note: {
                         idempotency: false,
@@ -254,10 +254,10 @@ const readonlyAuth = {
         ] as const,
     },
 }
-const readonlyClient = createAuthClient({ plugins: [contactClient<typeof readonlyAuth>()] })
+const readonlyClient = createAuthClient({ plugins: [feedbackClient<typeof readonlyAuth>()] })
 
 const definition = { fields: { text: { type: 'string' as const } }, states: { received: { default: true } } }
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -268,7 +268,7 @@ contact({
         },
     },
 })
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -279,7 +279,7 @@ contact({
         },
     },
 })
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -290,7 +290,7 @@ contact({
         },
     },
 })
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -303,7 +303,7 @@ contact({
         },
     },
 })
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -316,7 +316,7 @@ contact({
         },
     },
 })
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -327,23 +327,23 @@ contact({
 })
 type Plugin = (typeof auth.options.plugins)[0]
 type Models = { [K in keyof Plugin['options']['models']]: Plugin['options']['models'][K] }
-assertType<Equal<IsAny<typeof contact>, false>>()
-assertType<Equal<IsAny<typeof contactClient>, false>>()
+assertType<Equal<IsAny<typeof feedback>, false>>()
+assertType<Equal<IsAny<typeof feedbackClient>, false>>()
 assertType<Equal<IsAny<typeof auth>, false>>()
 assertType<Equal<IsAny<typeof auth.api>, false>>()
-assertType<Equal<IsAny<typeof auth.api.feedbackCreateContact>, false>>()
-assertType<Equal<IsAny<typeof auth.api.createContact>, false>>()
-assertType<Equal<IsAny<typeof client.contact>, false>>()
-assertType<Equal<IsAny<typeof client.contact.feedback.create>, false>>()
-assertType<Equal<IsAny<typeof defaultClient.contact>, false>>()
-assertType<Equal<IsAny<typeof readonlyClient.contact.note.create>, false>>()
-assertType<Equal<IsAny<Plugin['schema']['contact_feedback']['fields']['message']>, false>>()
-assertType<Equal<Plugin['schema']['contact_feedback']['fields']['message']['type'], 'string'>>()
-assertType<Equal<IsAny<ContactInput<Models['feedback']['fields']>>, false>>()
-assertType<Equal<IsAny<ContactRecord<Models['feedback']>>, false>>()
+assertType<Equal<IsAny<typeof auth.api.feedbackCreateFeedback>, false>>()
+assertType<Equal<IsAny<typeof auth.api.createFeedback>, false>>()
+assertType<Equal<IsAny<typeof client.feedback>, false>>()
+assertType<Equal<IsAny<typeof client.feedback.feedback.create>, false>>()
+assertType<Equal<IsAny<typeof defaultClient.feedback>, false>>()
+assertType<Equal<IsAny<typeof readonlyClient.feedback.note.create>, false>>()
+assertType<Equal<IsAny<Plugin['schema']['feedback_feedback']['fields']['message']>, false>>()
+assertType<Equal<Plugin['schema']['feedback_feedback']['fields']['message']['type'], 'string'>>()
+assertType<Equal<IsAny<FeedbackInput<Models['feedback']['fields']>>, false>>()
+assertType<Equal<IsAny<FeedbackRecord<Models['feedback']>>, false>>()
 
 async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
-    const fixed = await client.contact.feedback.create({ data: { message: 'hi', score: '2', kind: 'bug' } })
+    const fixed = await client.feedback.feedback.create({ data: { message: 'hi', score: '2', kind: 'bug' } })
     assertType<Equal<IsAny<typeof fixed.data>, false>>()
     if (fixed.data?.record) {
         assertType<Equal<typeof fixed.data.model, 'feedback'>>()
@@ -353,21 +353,21 @@ async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
         assertType<Equal<typeof fixed.data.record.occurredAt, Date | null | undefined>>()
         assertType<Equal<typeof fixed.data.record.resolvedSource, string>>()
         assertType<Equal<typeof fixed.data.record.encoded, string | null | undefined>>()
-        assertType<Equal<typeof fixed.data.record.serialized, ContactJsonValue>>()
-        assertType<Equal<typeof fixed.data.hooks.status, ContactHookStatus>>()
+        assertType<Equal<typeof fixed.data.record.serialized, FeedbackJsonValue>>()
+        assertType<Equal<typeof fixed.data.hooks.status, FeedbackHookStatus>>()
         // @ts-expect-error Native JSON decoding happens after an output transform returning encoded JSON.
         const encodedText: string = fixed.data.record.serialized
         void encodedText
         // @ts-expect-error Hidden output fields stay server-only.
         void fixed.data.record.hidden
     }
-    const page = await client.contact.feedback.list({})
+    const page = await client.feedback.feedback.list({})
     if (page.data) assertType<Equal<typeof page.data.hasMore, boolean>>()
-    await client.contact.feedback.read({ id: 'a' })
-    await client.contact.feedback.update({ id: 'a', revision: 0, data: { score: '3' } })
-    await client.contact.feedback.transition({ id: 'a', revision: 0, state: 'reviewed' })
-    await client.contact.feedback.delete({ id: 'a', revision: 0 })
-    const bulkRes = await client.contact.feedback.bulk({
+    await client.feedback.feedback.read({ id: 'a' })
+    await client.feedback.feedback.update({ id: 'a', revision: 0, data: { score: '3' } })
+    await client.feedback.feedback.transition({ id: 'a', revision: 0, state: 'reviewed' })
+    await client.feedback.feedback.delete({ id: 'a', revision: 0 })
+    const bulkRes = await client.feedback.feedback.bulk({
         items: [{ operation: 'transition', id: 'a', revision: 0, state: 'reviewed' }],
     })
     const firstBulk = bulkRes.data?.results[0]
@@ -375,13 +375,13 @@ async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
         assertType<Equal<typeof firstBulk.id, string>>()
         assertType<Equal<typeof firstBulk.error, { code: string; message: string }>>()
     }
-    await client.contact.abuseReport.create({ data: { target: 'a' } })
-    await readonlyClient.contact.note.create({ data: { body: 'hi' } })
-    const body: ContactCreateBody<Models> =
+    await client.feedback.abuseReport.create({ data: { target: 'a' } })
+    await readonlyClient.feedback.note.create({ data: { body: 'hi' } })
+    const body: FeedbackCreateBody<Models> =
         model === 'feedback'
             ? { model, data: { message: 'hi', score: '1', kind: 'idea' } }
             : { model, data: { question: 'hello' }, idempotencyKey: 'retry' }
-    const generic = await client.contact.create(body)
+    const generic = await client.feedback.create(body)
     if (generic.data?.model === 'inquiry' && !generic.data.replayed && generic.data.record) {
         const question = generic.data.record.question
         assertType<Equal<typeof question, string>>()
@@ -389,47 +389,47 @@ async function contracts(model: 'feedback' | 'inquiry', dynamic: string) {
         void generic.data.record.score
     }
     if (dynamic === 'inquiry')
-        await client.contact.create({ model: dynamic, data: { question: 'hello' }, idempotencyKey: 'retry' })
+        await client.feedback.create({ model: dynamic, data: { question: 'hello' }, idempotencyKey: 'retry' })
     // @ts-expect-error Union model plus one model's data is not a discriminated input.
-    await client.contact.create({ model, data: { message: 'hi', score: '1', kind: 'bug' }, idempotencyKey: 'retry' })
+    await client.feedback.create({ model, data: { message: 'hi', score: '1', kind: 'bug' }, idempotencyKey: 'retry' })
     // @ts-expect-error Runtime names must be narrowed.
-    await client.contact.create({ model: dynamic, data: { question: 'hello' }, idempotencyKey: 'retry' })
+    await client.feedback.create({ model: dynamic, data: { question: 'hello' }, idempotencyKey: 'retry' })
     // @ts-expect-error Model typo.
-    await client.contact.feedbak.create({ data: { message: 'hi', score: '1', kind: 'bug' } })
+    await client.feedback.feedbak.create({ data: { message: 'hi', score: '1', kind: 'bug' } })
     // @ts-expect-error Operation typo.
-    await client.contact.feedback.upsert({ data: {} })
+    await client.feedback.feedback.upsert({ data: {} })
     // @ts-expect-error Fixed-model callers cannot spoof the binding.
-    await client.contact.feedback.create({ model: 'inquiry', data: { message: 'hi', score: '1', kind: 'bug' } })
+    await client.feedback.feedback.create({ model: 'inquiry', data: { message: 'hi', score: '1', kind: 'bug' } })
     // @ts-expect-error Zod input is a string.
-    await client.contact.feedback.create({ data: { message: 'hi', score: 1, kind: 'bug' } })
+    await client.feedback.feedback.create({ data: { message: 'hi', score: 1, kind: 'bug' } })
     // @ts-expect-error Valibot input is a string.
-    await client.contact.feedback.create({ data: { message: 1, score: '1', kind: 'bug' } })
+    await client.feedback.feedback.create({ data: { message: 1, score: '1', kind: 'bug' } })
     // @ts-expect-error Enum validate shorthand rejects invalid values.
-    await client.contact.feedback.create({ data: { message: 'hi', score: '1', kind: 'other' } })
+    await client.feedback.feedback.create({ data: { message: 'hi', score: '1', kind: 'other' } })
     // @ts-expect-error Managed fields cannot be supplied.
-    await client.contact.feedback.update({ id: 'a', revision: 0, data: { priority: 1 } })
+    await client.feedback.feedback.update({ id: 'a', revision: 0, data: { priority: 1 } })
     // @ts-expect-error State belongs to another model.
-    await client.contact.feedback.transition({ id: 'a', revision: 0, state: 'answered' })
-    await client.contact.feedback.bulk({
+    await client.feedback.feedback.transition({ id: 'a', revision: 0, state: 'answered' })
+    await client.feedback.feedback.bulk({
         // @ts-expect-error Fixed bulk cannot smuggle a different state.
         items: [{ operation: 'transition', id: 'a', revision: 0, state: 'answered' }],
     })
-    await client.contact.bulk({
+    await client.feedback.bulk({
         // @ts-expect-error Generic bulk preserves state/model correlation too.
         items: [{ operation: 'transition', model: 'feedback', id: 'a', revision: 0, state: 'answered' }],
     })
     // @ts-expect-error Server-only maintenance does not become a model route.
-    await client.contact.feedback.maintain({})
+    await client.feedback.feedback.maintain({})
     // @ts-expect-error Keys are mandatory on protected models.
-    await client.contact.inquiry.create({ data: { question: 'hello' } })
+    await client.feedback.inquiry.create({ data: { question: 'hello' } })
 }
 void contracts
 
-// Ergonomic alignment assertions: ContactSession, ContactCreateChanges, model validate, defaults, and contextual resolve.
+// Ergonomic alignment assertions: FeedbackSession, FeedbackCreateChanges, model validate, defaults, and contextual resolve.
 assertType<
-    Equal<ContactCreateChanges<{ a: { type: 'string' } }>, ClientContactCreateChanges<{ a: { type: 'string' } }>>
+    Equal<FeedbackCreateChanges<{ a: { type: 'string' } }>, ClientFeedbackCreateChanges<{ a: { type: 'string' } }>>
 >()
-const verifySession: ContactSession = {
+const verifySession: FeedbackSession = {
     user: {
         id: 'u1',
         createdAt: new Date(),
@@ -453,13 +453,13 @@ if (verifySession) {
     assertType<Equal<IsAny<typeof customFlag>, false>>()
 }
 
-const sharedPolicy: ContactPolicy = ({ session }) => !!session
-const sharedListPolicy: ContactListPolicy = ({ session }) => (session ? { where: [] } : false)
-const sharedHook: ContactHook = ({ model, operation }) => {
+const sharedPolicy: FeedbackPolicy = ({ session }) => !!session
+const sharedListPolicy: FeedbackListPolicy = ({ session }) => (session ? { where: [] } : false)
+const sharedHook: FeedbackHook = ({ model, operation }) => {
     void model
     void operation
 }
-const sharedDefaults: ContactModelDefaults = {
+const sharedDefaults: FeedbackModelDefaults = {
     states: { queued: { default: true }, done: {} },
     idempotency: false,
     schema: { fields: { userId: { references: { model: 'user', field: 'id' } } } },
@@ -471,7 +471,7 @@ void sharedDefaults
 
 const defaultsAuth = betterAuth({
     plugins: [
-        contact({
+        feedback({
             defaults: {
                 states: { queued: { default: true }, done: {} },
                 idempotency: false,
@@ -509,7 +509,7 @@ const defaultsAuth = betterAuth({
                             resolve: ({ headers, session }) => {
                                 assertType<Equal<typeof headers, Headers>>()
                                 assertType<Equal<IsAny<typeof headers>, false>>()
-                                assertType<Equal<typeof session, ContactSession>>()
+                                assertType<Equal<typeof session, FeedbackSession>>()
                                 return headers.get('x-fp') ?? 'anon'
                             },
                         },
@@ -528,39 +528,39 @@ const defaultsAuth = betterAuth({
         }),
     ],
 })
-const defaultsClient = createAuthClient({ plugins: [contactClient<typeof defaultsAuth>()] })
-assertType<Equal<IsAny<typeof defaultsClient.contact.bugReport.create>, false>>()
+const defaultsClient = createAuthClient({ plugins: [feedbackClient<typeof defaultsAuth>()] })
+assertType<Equal<IsAny<typeof defaultsClient.feedback.bugReport.create>, false>>()
 
 async function verifyDefaultsAndResolve() {
-    const createdBug = await defaultsClient.contact.bugReport.create({ data: { comment: 'broken' } })
+    const createdBug = await defaultsClient.feedback.bugReport.create({ data: { comment: 'broken' } })
     if (createdBug.data && !createdBug.data.replayed && createdBug.data.record) {
         assertType<Equal<typeof createdBug.data.record.fingerprint, string>>()
         assertType<Equal<typeof createdBug.data.record.comment, string>>()
         assertType<Equal<typeof createdBug.data.record.state, 'queued' | 'done'>>()
     }
-    await defaultsClient.contact.bugReport.transition({ id: '1', revision: 0, state: 'done' })
-    await defaultsClient.contact.escalation.create({ data: { reason: 'urgent' }, idempotencyKey: 'k1' })
-    await defaultsClient.contact.escalation.transition({ id: '1', revision: 0, state: 'resolved' })
+    await defaultsClient.feedback.bugReport.transition({ id: '1', revision: 0, state: 'done' })
+    await defaultsClient.feedback.escalation.create({ data: { reason: 'urgent' }, idempotencyKey: 'k1' })
+    await defaultsClient.feedback.escalation.transition({ id: '1', revision: 0, state: 'resolved' })
     // @ts-expect-error Inherited defaults.idempotency: false rejects idempotencyKey unless overridden.
-    await defaultsClient.contact.bugReport.create({ data: { comment: 'broken' }, idempotencyKey: 'nope' })
+    await defaultsClient.feedback.bugReport.create({ data: { comment: 'broken' }, idempotencyKey: 'nope' })
     // @ts-expect-error Contextual resolve preserves input: false managed field exclusion.
-    await defaultsClient.contact.bugReport.create({ data: { comment: 'broken', fingerprint: 'spoof' } })
+    await defaultsClient.feedback.bugReport.create({ data: { comment: 'broken', fingerprint: 'spoof' } })
     // @ts-expect-error Inherited defaults.states only allows queued | done for bug_report.
-    await defaultsClient.contact.bugReport.transition({ id: '1', revision: 0, state: 'resolved' })
+    await defaultsClient.feedback.bugReport.transition({ id: '1', revision: 0, state: 'resolved' })
     // @ts-expect-error Overridden idempotency on escalation requires idempotencyKey.
-    await defaultsClient.contact.escalation.create({ data: { reason: 'urgent' } })
+    await defaultsClient.feedback.escalation.create({ data: { reason: 'urgent' } })
     // @ts-expect-error Overridden states on escalation excludes inherited default states.
-    await defaultsClient.contact.escalation.transition({ id: '1', revision: 0, state: 'done' })
+    await defaultsClient.feedback.escalation.transition({ id: '1', revision: 0, state: 'done' })
 }
 void verifyDefaultsAndResolve
 
-contact({
+feedback({
     models: {
         // @ts-expect-error Missing states is rejected when defaults.states is not provided.
         orphan: { fields: { title: { type: 'string' } } },
     },
 })
-contact({
+feedback({
     defaults: {
         schema: {
             // @ts-expect-error defaults.schema cannot specify modelName.
@@ -571,7 +571,7 @@ contact({
         feedback: definition,
     },
 })
-contact({
+feedback({
     models: {
         feedback: {
             ...definition,
@@ -582,10 +582,10 @@ contact({
 })
 
 // Part 1 & 2 & 3 soundness: exactOptionalPropertyTypes, presets, policies, guards, list inference, and client query.
-void contactDateHeader
-void serverContactDateHeader
+void feedbackDateHeader
+void serverFeedbackDateHeader
 const maybeUndefined: string | undefined = undefined
-const exactOptionalListQuery: ContactListQuery = {
+const exactOptionalListQuery: FeedbackListQuery = {
     cursor: maybeUndefined,
     limit: undefined,
     filters: undefined,
@@ -593,7 +593,7 @@ const exactOptionalListQuery: ContactListQuery = {
     search: undefined,
     count: undefined,
 }
-const readonlyInTerm: ContactScopeTerm = {
+const readonlyInTerm: FeedbackScopeTerm = {
     field: 'state',
     operator: undefined,
     value: ['open', 'closed'] as const,
@@ -601,17 +601,17 @@ const readonlyInTerm: ContactScopeTerm = {
 void exactOptionalListQuery
 void readonlyInTerm
 
-const sharedAnonScope: ContactAnonymousScopeResolver = hmacAnonymousScope({
+const sharedAnonScope: FeedbackAnonymousScopeResolver = hmacAnonymousScope({
     secret: 'shared-hmac-secret-at-least-sixteen-bytes',
     cookie: 'vid',
     ipHeader: 'x-forwarded-for',
     includeUserAgent: true,
 })
-const standalonePolicy: ContactPolicy = contactPolicy.all(
-    contactPolicy.authenticated(),
-    contactPolicy.any(contactPolicy.owner(), contactPolicy.role(['admin'])),
+const standalonePolicy: FeedbackPolicy = feedbackPolicy.all(
+    feedbackPolicy.authenticated(),
+    feedbackPolicy.any(feedbackPolicy.owner(), feedbackPolicy.role(['admin'])),
 )
-const standaloneModel: ContactModel = {
+const standaloneModel: FeedbackModel = {
     fields: { subject: { type: 'string' } },
     states: defineStates(['open', 'closed']),
     schema: userReference('set null'),
@@ -626,7 +626,7 @@ void standaloneModel
 
 const presetAuth = betterAuth({
     plugins: [
-        contact({
+        feedback({
             guard: composeGuards(turnstileGuard({ secret: 'ts-secret', skipAuthenticated: true })),
             defaults: {
                 rateLimitScope: sharedAnonScope,
@@ -642,14 +642,14 @@ const presetAuth = betterAuth({
                 lead_keyed: publicForm({
                     fields: { email: { type: 'string' } },
                     anonymousScope: sharedAnonScope,
-                    replay: contactPolicy.anyone(),
+                    replay: feedbackPolicy.anyone(),
                 }),
                 support_inquiry: userInquiry({
                     fields: { subject: { type: 'string' }, urgent: { type: 'boolean' } },
                     staffRoles: ['support'],
                     editableInStates: ['open'],
                     access: {
-                        update: contactPolicy.all(contactPolicy.owner(), ({ record }) => record?.urgent === false),
+                        update: feedbackPolicy.all(feedbackPolicy.owner(), ({ record }) => record?.urgent === false),
                     },
                     list: {
                         filters: ['state', 'urgent'],
@@ -682,36 +682,36 @@ const presetAuth = betterAuth({
 })
 
 const presetClient = createAuthClient({
-    plugins: [contactClient<typeof presetAuth>(), contactQueryClient<typeof presetAuth>()],
+    plugins: [feedbackClient<typeof presetAuth>(), feedbackQueryClient<typeof presetAuth>()],
 })
 type PresetPlugin = (typeof presetAuth.options.plugins)[0]
 type PresetModels = PresetPlugin['options']['models']
 
 async function presetAndClientDxChecks() {
-    assertType<Equal<IsAny<typeof presetClient.contact>, false>>()
-    assertType<Equal<IsAny<typeof presetClient.contactQuery>, false>>()
+    assertType<Equal<IsAny<typeof presetClient.feedback>, false>>()
+    assertType<Equal<IsAny<typeof presetClient.feedbackQuery>, false>>()
 
-    await presetClient.contact.leadUnkeyed.create({ data: { email: 'a@b.com' } })
+    await presetClient.feedback.leadUnkeyed.create({ data: { email: 'a@b.com' } })
     // @ts-expect-error publicForm with idempotency: false forbids idempotencyKey.
-    await presetClient.contact.leadUnkeyed.create({ data: { email: 'a@b.com' }, idempotencyKey: 'nope' })
-    await presetClient.contact.leadKeyed.create({ data: { email: 'a@b.com' }, idempotencyKey: 'key-1234567890123456' })
+    await presetClient.feedback.leadUnkeyed.create({ data: { email: 'a@b.com' }, idempotencyKey: 'nope' })
+    await presetClient.feedback.leadKeyed.create({ data: { email: 'a@b.com' }, idempotencyKey: 'key-1234567890123456' })
     // @ts-expect-error publicForm with anonymousScope requires idempotencyKey.
-    await presetClient.contact.leadKeyed.create({ data: { email: 'a@b.com' } })
+    await presetClient.feedback.leadKeyed.create({ data: { email: 'a@b.com' } })
 
     // @ts-expect-error support_ticket transition validates literal state keys.
-    await presetClient.contact.supportTicket.transition({ id: '1', revision: 0, state: 'unknown' })
-    await presetClient.contact.supportTicket.transition({ id: '1', revision: 0, state: 'in_progress' })
+    await presetClient.feedback.supportTicket.transition({ id: '1', revision: 0, state: 'unknown' })
+    await presetClient.feedback.supportTicket.transition({ id: '1', revision: 0, state: 'in_progress' })
 
-    const directLeadProbe = await presetClient.contact.leadKeyed.create({
+    const directLeadProbe = await presetClient.feedback.leadKeyed.create({
         data: { email: 'a@b.com' },
         idempotencyKey: 'key-1234567890123456',
     })
     if (directLeadProbe.data) {
         assertType<Equal<typeof directLeadProbe.data.model, 'lead_keyed'>>()
     }
-    const submitter = createContactSubmitter(presetClient.contact.leadKeyed.create)
-    const submitterTypeProbe: ContactSubmitter<
-        ContactRecord<PresetModels['lead_keyed']>,
+    const submitter = createFeedbackSubmitter(presetClient.feedback.leadKeyed.create)
+    const submitterTypeProbe: FeedbackSubmitter<
+        FeedbackRecord<PresetModels['lead_keyed']>,
         'lead_keyed',
         { email: string }
     > = submitter
@@ -719,49 +719,50 @@ async function presetAndClientDxChecks() {
     const subRes = await submitter.submit({ email: 'a@b.com' })
     if (subRes.data) {
         const checkSubData: NormalizedCreateResult<
-            ContactRecord<PresetModels['lead_keyed']>,
+            FeedbackRecord<PresetModels['lead_keyed']>,
             'lead_keyed'
         > = subRes.data
         assertType<Equal<typeof subRes.data.model, 'lead_keyed'>>()
-        assertType<Equal<typeof subRes.data.record, ContactRecord<PresetModels['lead_keyed']> | null>>()
+        assertType<Equal<typeof subRes.data.record, FeedbackRecord<PresetModels['lead_keyed']> | null>>()
         void checkSubData
     }
     // @ts-expect-error submitter rejects wrong field types on inferred input.
     await submitter.submit({ email: 123 })
 
-    const friendlyQuery: ContactFriendlyListQuery<PresetModels['support_ticket']> = {
+    const friendlyQuery: FeedbackFriendlyListQuery<PresetModels['support_ticket']> = {
         filters: { state: 'open', priority: [1, 2] },
         orderBy: { field: 'priority', direction: 'desc' },
         search: { field: 'title', term: 'bug' },
         cursor: null,
     }
-    const builtQuery = buildContactListQuery<PresetModels['support_ticket']>(friendlyQuery)
+    const builtQuery = buildFeedbackListQuery<PresetModels['support_ticket']>(friendlyQuery)
     void builtQuery
-    const badFriendly: ContactFriendlyListQuery<PresetModels['support_ticket']> = {
+    const badFriendly: FeedbackFriendlyListQuery<PresetModels['support_ticket']> = {
         // @ts-expect-error Filter key is checked against preserved list.filters allowlist.
         filters: { nonexistent: 'x' },
     }
     void badFriendly
 
-    const queryOpts: ContactQueryOptions = { auth: 'optional' }
-    const view: ContactListQueryView<PresetModels['support_ticket'], 'support_ticket'> =
-        presetClient.contactQuery.createListQuery('support_ticket', friendlyQuery, queryOpts)
+    const queryOpts: FeedbackQueryOptions = { auth: 'optional' }
+    const view: FeedbackListQueryView<PresetModels['support_ticket'], 'support_ticket'> =
+        presetClient.feedbackQuery.createListQuery('support_ticket', friendlyQuery, queryOpts)
     const state = view.list.get()
     if (state.data?.records[0]) {
         const firstTicket = state.data.records[0]
         assertType<Equal<typeof firstTicket.title, string>>()
         assertType<Equal<typeof firstTicket.state, 'open' | 'in_progress' | 'resolved' | 'closed'>>()
-        const outcome = await mutateContactRecord(
+        const outcome = await mutateFeedbackRecord(
             firstTicket,
-            ({ id, revision }) => presetClient.contact.supportTicket.transition({ id, revision, state: 'in_progress' }),
+            ({ id, revision }) =>
+                presetClient.feedback.supportTicket.transition({ id, revision, state: 'in_progress' }),
             {
                 onConflict: 'retry',
-                read: ({ id }) => presetClient.contact.supportTicket.read({ id }),
+                read: ({ id }) => presetClient.feedback.supportTicket.read({ id }),
                 retryIf: (latest) => latest.state === 'open',
             },
         )
         void outcome
-        const bulkApplied = applyContactBulkResult(
+        const bulkApplied = applyFeedbackBulkResult(
             state.data.records,
             [{ operation: 'transition', id: firstTicket.id, state: 'in_progress' }],
             { results: [] },
@@ -774,7 +775,7 @@ async function presetAndClientDxChecks() {
         void viewPrevPage
         void bulkApplied
     }
-    const maint: ContactMaintenanceBody<PresetModels> = {
+    const maint: FeedbackMaintenanceBody<PresetModels> = {
         operation: 'create',
         model: 'lead_keyed',
         data: { email: 'm@b.com' },
@@ -784,20 +785,20 @@ async function presetAndClientDxChecks() {
     }
     void maint
 
-    const updateWithExactUndefined: ContactUpdateBody<PresetModels> = {
+    const updateWithExactUndefined: FeedbackUpdateBody<PresetModels> = {
         model: 'support_inquiry',
         id: '1',
         revision: 0,
         data: { subject: undefined, urgent: undefined },
     }
-    const maintUpdateWithUndefined: ContactMaintenanceBody<PresetModels> = {
+    const maintUpdateWithUndefined: FeedbackMaintenanceBody<PresetModels> = {
         operation: 'update',
         model: 'support_inquiry',
         id: '1',
         revision: 0,
         data: { subject: undefined, urgent: undefined },
     }
-    const maintCreateWithOptionalUndefined: ContactMaintenanceBody<{
+    const maintCreateWithOptionalUndefined: FeedbackMaintenanceBody<{
         opt: { fields: { title: { type: 'string' }; note: { type: 'string'; required: false } }; states: { open: {} } }
     }> = {
         operation: 'create',
@@ -810,16 +811,16 @@ async function presetAndClientDxChecks() {
 }
 void presetAndClientDxChecks
 
-// Item 2.2: ContactOptions.onHookError uses ContactAfterHook uniformly.
-const typedOnHookErrorOptions: ContactOptions<ContactModels> = {
+// Item 2.2: FeedbackOptions.onHookError uses FeedbackAfterHook uniformly.
+const typedOnHookErrorOptions: FeedbackOptions<FeedbackModels> = {
     models: { note: standaloneModel },
     onHookError: ({ hook }) => {
-        assertType<Equal<typeof hook, ContactAfterHook>>()
+        assertType<Equal<typeof hook, FeedbackAfterHook>>()
     },
 }
 void typedOnHookErrorOptions
 
-// Item 1.9: mergeModelDefaults preserves literal models, states, idempotency, and list when passed to contact().
+// Item 1.9: mergeModelDefaults preserves literal models, states, idempotency, and list when passed to feedback().
 const mergedLiteralModels = mergeModelDefaults(
     {
         states: { queued: { default: true }, done: {} },
@@ -833,17 +834,17 @@ const mergedLiteralModels = mergeModelDefaults(
         },
     },
 )
-const mergedLiteralAuth = betterAuth({ plugins: [contact({ models: mergedLiteralModels })] })
-const mergedLiteralClient = createAuthClient({ plugins: [contactClient<typeof mergedLiteralAuth>()] })
+const mergedLiteralAuth = betterAuth({ plugins: [feedback({ models: mergedLiteralModels })] })
+const mergedLiteralClient = createAuthClient({ plugins: [feedbackClient<typeof mergedLiteralAuth>()] })
 type MergedLiteralModels = (typeof mergedLiteralAuth.options.plugins)[0]['options']['models']
 async function checkMergedLiteralTypes() {
-    await mergedLiteralClient.contact.issue.create({ data: { summary: 'x', tag: 'y' } })
-    await mergedLiteralClient.contact.issue.transition({ id: '1', revision: 0, state: 'done' })
+    await mergedLiteralClient.feedback.issue.create({ data: { summary: 'x', tag: 'y' } })
+    await mergedLiteralClient.feedback.issue.transition({ id: '1', revision: 0, state: 'done' })
     // @ts-expect-error Preserved defaults.idempotency: false forbids idempotencyKey.
-    await mergedLiteralClient.contact.issue.create({ data: { summary: 'x', tag: 'y' }, idempotencyKey: 'no' })
+    await mergedLiteralClient.feedback.issue.create({ data: { summary: 'x', tag: 'y' }, idempotencyKey: 'no' })
     // @ts-expect-error Preserved defaults.states rejects unknown state.
-    await mergedLiteralClient.contact.issue.transition({ id: '1', revision: 0, state: 'nope' })
-    const q: ContactFriendlyListQuery<MergedLiteralModels['issue']> = {
+    await mergedLiteralClient.feedback.issue.transition({ id: '1', revision: 0, state: 'nope' })
+    const q: FeedbackFriendlyListQuery<MergedLiteralModels['issue']> = {
         filters: { state: 'queued' },
         search: { field: 'summary', term: 'x' },
         orderBy: { field: 'createdAt', direction: 'asc' },
@@ -860,20 +861,20 @@ type OnlyFiltersModel = {
     states: { open: {} }
     list: { filters: readonly ['state'] }
 }
-const okOnlyIdOrder: ContactFriendlyListQuery<NoListModel> = {
+const okOnlyIdOrder: FeedbackFriendlyListQuery<NoListModel> = {
     orderBy: { field: 'id', direction: 'asc' },
     count: false,
 }
 // @ts-expect-error Concrete model without list.filters disallows filters.
-const badNoListFilter: ContactFriendlyListQuery<NoListModel> = { filters: { msg: 'x' } }
+const badNoListFilter: FeedbackFriendlyListQuery<NoListModel> = { filters: { msg: 'x' } }
 // @ts-expect-error Concrete model without list.orderBy only allows id.
-const badNoListOrder: ContactFriendlyListQuery<NoListModel> = { orderBy: { field: 'createdAt', direction: 'asc' } }
+const badNoListOrder: FeedbackFriendlyListQuery<NoListModel> = { orderBy: { field: 'createdAt', direction: 'asc' } }
 // @ts-expect-error Concrete model without list.search disallows search.
-const badNoListSearch: ContactFriendlyListQuery<NoListModel> = { search: { field: 'msg', term: 'x' } }
+const badNoListSearch: FeedbackFriendlyListQuery<NoListModel> = { search: { field: 'msg', term: 'x' } }
 // @ts-expect-error Concrete model without list.count: true disallows count: true.
-const badNoListCount: ContactFriendlyListQuery<NoListModel> = { count: true }
+const badNoListCount: FeedbackFriendlyListQuery<NoListModel> = { count: true }
 // @ts-expect-error Concrete model with only list.filters forbids count: true.
-const badFilterCount: ContactFriendlyListQuery<OnlyFiltersModel> = { count: true }
+const badFilterCount: FeedbackFriendlyListQuery<OnlyFiltersModel> = { count: true }
 void okOnlyIdOrder
 void badNoListFilter
 void badNoListOrder
@@ -904,7 +905,7 @@ assertType<Equal<keyof typeof inlineHooksInquiry.states, 'pending' | 'resolved'>
 userInquiry({ fields: { subject: { type: 'string' } }, list: { filters: ['typo'] } })
 // @ts-expect-error Preset list excludes custom string widening on search.
 ticketWorkflow({ staffRoles: ['support'], fields: { subject: { type: 'string' } }, list: { search: ['typo'] } })
-contact({
+feedback({
     models: {
         bad_list_model: {
             ...definition,
@@ -915,10 +916,10 @@ contact({
 })
 
 // Item 1.4: empty all()/any() combinators are rejected at compile time.
-// @ts-expect-error contactPolicy.all requires at least one policy.
-contactPolicy.all()
-// @ts-expect-error contactPolicy.any requires at least one policy.
-contactPolicy.any()
+// @ts-expect-error feedbackPolicy.all requires at least one policy.
+feedbackPolicy.all()
+// @ts-expect-error feedbackPolicy.any requires at least one policy.
+feedbackPolicy.any()
 
 // @ts-expect-error publicForm disallows omitting both anonymousScope and idempotency: false.
 publicForm({ fields: { msg: { type: 'string' } } })

@@ -4,36 +4,36 @@ import type { BetterAuthPlugin } from 'better-auth'
 import { APIError, createAuthEndpoint, getAuthoritativeSessionFromCtx } from 'better-auth/api'
 import * as z from 'zod'
 
-import { contactResponse } from './response'
+import { feedbackResponse } from './response'
 import { baseFields, buildSchema, mergeModelDefaults, submissionFields } from './schema'
 import { createService } from './service'
 import type {
-    ContactBulkBody,
-    ContactBulkResult,
-    ContactCreateBody,
-    ContactCreateResult,
-    ContactDeleteResult,
-    ContactFields,
-    ContactListBody,
-    ContactListResult,
-    ContactMaintenanceBody,
-    ContactModel,
-    ContactModels,
-    ContactMutationResult,
-    ContactOptions,
-    ContactReadResult,
-    ContactSession,
-    ContactTargetBody,
-    ContactTransitionBody,
-    ContactUpdateBody,
-    InferredContactOptions,
+    FeedbackBulkBody,
+    FeedbackBulkResult,
+    FeedbackCreateBody,
+    FeedbackCreateResult,
+    FeedbackDeleteResult,
+    FeedbackFields,
+    FeedbackListBody,
+    FeedbackListResult,
+    FeedbackMaintenanceBody,
+    FeedbackModel,
+    FeedbackModels,
+    FeedbackMutationResult,
+    FeedbackOptions,
+    FeedbackReadResult,
+    FeedbackSession,
+    FeedbackTargetBody,
+    FeedbackTransitionBody,
+    FeedbackUpdateBody,
+    InferredFeedbackOptions,
     InferredModels,
 } from './types'
 
 export { composeGuards, hmacAnonymousScope, turnstileGuard } from './guards'
 export type { HmacAnonymousScopeOptions, TurnstileGuardOptions } from './guards'
-export { allowAllScope, contactPolicy, scopeIn } from './policy'
-export type { ContactRolePolicyOptions, ContactStaffListPolicyOptions } from './policy'
+export { allowAllScope, feedbackPolicy, scopeIn } from './policy'
+export type { FeedbackRolePolicyOptions, FeedbackStaffListPolicyOptions } from './policy'
 export { defineStates, publicForm, ticketWorkflow, userInquiry, userReference } from './presets'
 export type {
     DefinedStates,
@@ -43,53 +43,53 @@ export type {
     UserInquiryOptions,
 } from './presets'
 export { mergeModelDefaults } from './schema'
-export { contactDateHeader } from './wire'
+export { feedbackDateHeader } from './wire'
 export type {
-    ContactAccessContext,
-    ContactAfterHook,
-    ContactAnonymousScopeResolver,
-    ContactBulkBody,
-    ContactBulkResult,
-    ContactChanges,
-    ContactCreateBody,
-    ContactCreateChanges,
-    ContactCreateResult,
-    ContactDefinition,
-    ContactDefinitions,
-    ContactDeleteResult,
-    ContactField,
-    ContactFields,
-    ContactHook,
-    ContactHookContext,
-    ContactHookResult,
-    ContactHookStatus,
-    ContactInput,
-    ContactJsonValue,
-    ContactListBody,
-    ContactListPolicy,
-    ContactListQuery,
-    ContactListResult,
-    ContactMaintenanceBody,
-    ContactModel,
-    ContactModelContext,
-    ContactModelDefaults,
-    ContactModelHookContext,
-    ContactModels,
-    ContactMutationResult,
-    ContactOperation,
-    ContactOptions,
-    ContactPolicy,
-    ContactReadResult,
-    ContactRecord,
-    ContactResolveContext,
-    ContactScope,
-    ContactScopeTerm,
-    ContactSession,
-    ContactStoredRecord,
-    ContactTargetBody,
-    ContactTransitionBody,
-    ContactUpdateBody,
-    InferredContactOptions,
+    FeedbackAccessContext,
+    FeedbackAfterHook,
+    FeedbackAnonymousScopeResolver,
+    FeedbackBulkBody,
+    FeedbackBulkResult,
+    FeedbackChanges,
+    FeedbackCreateBody,
+    FeedbackCreateChanges,
+    FeedbackCreateResult,
+    FeedbackDefinition,
+    FeedbackDefinitions,
+    FeedbackDeleteResult,
+    FeedbackField,
+    FeedbackFields,
+    FeedbackHook,
+    FeedbackHookContext,
+    FeedbackHookResult,
+    FeedbackHookStatus,
+    FeedbackInput,
+    FeedbackJsonValue,
+    FeedbackListBody,
+    FeedbackListPolicy,
+    FeedbackListQuery,
+    FeedbackListResult,
+    FeedbackMaintenanceBody,
+    FeedbackModel,
+    FeedbackModelContext,
+    FeedbackModelDefaults,
+    FeedbackModelHookContext,
+    FeedbackModels,
+    FeedbackMutationResult,
+    FeedbackOperation,
+    FeedbackOptions,
+    FeedbackPolicy,
+    FeedbackReadResult,
+    FeedbackRecord,
+    FeedbackResolveContext,
+    FeedbackScope,
+    FeedbackScopeTerm,
+    FeedbackSession,
+    FeedbackStoredRecord,
+    FeedbackTargetBody,
+    FeedbackTransitionBody,
+    FeedbackUpdateBody,
+    InferredFeedbackOptions,
 } from './types'
 
 const identifier = z.string().min(1).max(128)
@@ -115,7 +115,7 @@ function typed<T>(schema: z.ZodType) {
 
 async function resolveActor(
     ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0],
-): Promise<{ session: ContactSession; headers: Headers }> {
+): Promise<{ session: FeedbackSession; headers: Headers }> {
     return {
         session: await getAuthoritativeSessionFromCtx<Record<string, unknown>, Record<string, unknown>>(ctx),
         headers: new Headers(ctx.headers),
@@ -126,11 +126,11 @@ function respond<T extends object>(
     ctx: { request?: Request | undefined; setHeader: (name: string, value: string) => void; responseHeaders: Headers },
     value: T,
 ): T {
-    return ctx.request ? contactResponse(ctx, value) : value
+    return ctx.request ? feedbackResponse(ctx, value) : value
 }
 
 type Bound<T, B extends boolean> = T extends unknown ? (B extends true ? Omit<T, 'model'> : T) : never
-function endpointSet<M extends ContactModels, P extends string, B extends boolean>(
+function endpointSet<M extends FeedbackModels, P extends string, B extends boolean>(
     service: ReturnType<typeof createService>,
     prefix: P,
     bound: B,
@@ -142,12 +142,12 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             : value
     const body = <T>(value: T) => ({ ...value, ...(bound ? { model } : {}) })
     return {
-        createContact: createAuthEndpoint(
+        createFeedback: createAuthEndpoint(
             `${prefix}/create` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ContactCreateBody<M>, B>>(
+                body: typed<Bound<FeedbackCreateBody<M>, B>>(
                     shape(
                         z.strictObject({ model: identifier, data: z.unknown(), idempotencyKey: z.string().optional() }),
                     ),
@@ -160,19 +160,19 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                     (await service.create(
                         ctx.context.adapter,
                         actor,
-                        body(ctx.body) as ContactCreateBody<M>,
+                        body(ctx.body) as FeedbackCreateBody<M>,
                         false,
                         ctx.context.logger,
-                    )) as ContactCreateResult<M>,
+                    )) as FeedbackCreateResult<M>,
                 )
             },
         ),
-        readContact: createAuthEndpoint(
+        readFeedback: createAuthEndpoint(
             `${prefix}/read` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ContactTargetBody<M>, B>>(shape(target)),
+                body: typed<Bound<FeedbackTargetBody<M>, B>>(shape(target)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
@@ -181,18 +181,18 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                     (await service.read(
                         ctx.context.adapter,
                         actor,
-                        body(ctx.body) as ContactTargetBody<M>,
+                        body(ctx.body) as FeedbackTargetBody<M>,
                         ctx.context.logger,
-                    )) as ContactReadResult<M>,
+                    )) as FeedbackReadResult<M>,
                 )
             },
         ),
-        listContacts: createAuthEndpoint(
+        listFeedback: createAuthEndpoint(
             `${prefix}/list` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ContactListBody<M>, B>>(
+                body: typed<Bound<FeedbackListBody<M>, B>>(
                     shape(
                         z.strictObject({
                             model: identifier,
@@ -232,19 +232,19 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                     (await service.list(
                         ctx.context.adapter,
                         actor,
-                        body(ctx.body) as ContactListBody<M>,
+                        body(ctx.body) as FeedbackListBody<M>,
                         ctx.context.options.advanced?.database?.generateId === 'serial',
                         ctx.context.logger,
-                    )) as ContactListResult<M>,
+                    )) as FeedbackListResult<M>,
                 )
             },
         ),
-        updateContact: createAuthEndpoint(
+        updateFeedback: createAuthEndpoint(
             `${prefix}/update` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ContactUpdateBody<M>, B>>(shape(update)),
+                body: typed<Bound<FeedbackUpdateBody<M>, B>>(shape(update)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
@@ -254,19 +254,19 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                         ctx.context.adapter,
                         actor,
                         'update',
-                        body(ctx.body) as ContactUpdateBody<M>,
+                        body(ctx.body) as FeedbackUpdateBody<M>,
                         false,
                         ctx.context.logger,
-                    )) as ContactMutationResult<M>,
+                    )) as FeedbackMutationResult<M>,
                 )
             },
         ),
-        transitionContact: createAuthEndpoint(
+        transitionFeedback: createAuthEndpoint(
             `${prefix}/transition` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ContactTransitionBody<M>, B>>(shape(transition)),
+                body: typed<Bound<FeedbackTransitionBody<M>, B>>(shape(transition)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
@@ -276,19 +276,19 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                         ctx.context.adapter,
                         actor,
                         'transition',
-                        body(ctx.body) as ContactTransitionBody<M>,
+                        body(ctx.body) as FeedbackTransitionBody<M>,
                         false,
                         ctx.context.logger,
-                    )) as ContactMutationResult<M>,
+                    )) as FeedbackMutationResult<M>,
                 )
             },
         ),
-        deleteContact: createAuthEndpoint(
+        deleteFeedback: createAuthEndpoint(
             `${prefix}/delete` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ContactTargetBody<M> & { revision: number }, B>>(shape(deletion)),
+                body: typed<Bound<FeedbackTargetBody<M> & { revision: number }, B>>(shape(deletion)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
@@ -298,19 +298,19 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                         ctx.context.adapter,
                         actor,
                         'delete',
-                        body(ctx.body) as ContactTargetBody<M> & { revision: number },
+                        body(ctx.body) as FeedbackTargetBody<M> & { revision: number },
                         false,
                         ctx.context.logger,
-                    )) as ContactDeleteResult,
+                    )) as FeedbackDeleteResult,
                 )
             },
         ),
-        bulkContacts: createAuthEndpoint(
+        bulkFeedback: createAuthEndpoint(
             `${prefix}/bulk` as const,
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<{ items: Bound<ContactBulkBody<M>['items'][number], B>[] }>(
+                body: typed<{ items: Bound<FeedbackBulkBody<M>['items'][number], B>[] }>(
                     z.strictObject({
                         items: z
                             .array(
@@ -327,7 +327,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                const results: ContactBulkResult<M>['results'] = []
+                const results: FeedbackBulkResult<M>['results'] = []
                 // Each item is independently authorized and conditionally persisted. This is intentionally not atomic.
                 for (const item of ctx.body.items) {
                     try {
@@ -337,10 +337,10 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                                 ctx.context.adapter,
                                 actor,
                                 item.operation,
-                                body(item) as ContactBulkBody<M>['items'][number],
+                                body(item) as FeedbackBulkBody<M>['items'][number],
                                 false,
                                 ctx.context.logger,
-                            )) as ContactMutationResult<M> | ContactDeleteResult,
+                            )) as FeedbackMutationResult<M> | FeedbackDeleteResult,
                         })
                     } catch (error) {
                         results.push({
@@ -349,12 +349,12 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                             error: {
                                 code:
                                     error instanceof APIError
-                                        ? (error.body?.code ?? 'CONTACT_FAILED')
-                                        : 'CONTACT_FAILED',
+                                        ? (error.body?.code ?? 'FEEDBACK_FAILED')
+                                        : 'FEEDBACK_FAILED',
                                 message:
                                     error instanceof APIError
-                                        ? (error.body?.message ?? 'Contact operation failed')
-                                        : 'Contact operation failed',
+                                        ? (error.body?.message ?? 'Feedback operation failed')
+                                        : 'Feedback operation failed',
                             },
                         })
                     }
@@ -363,10 +363,10 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
         ),
         // An explicit trusted boundary. No path, client action, or request-derived bypass flag.
-        maintainContact: createAuthEndpoint.serverOnly(
+        maintainFeedback: createAuthEndpoint.serverOnly(
             {
                 method: 'POST',
-                body: typed<ContactMaintenanceBody<M>>(
+                body: typed<FeedbackMaintenanceBody<M>>(
                     z.discriminatedUnion('operation', [
                         creation.extend({ operation: z.literal('create') }),
                         update.extend({ operation: z.literal('update') }),
@@ -384,7 +384,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                         ctx.body,
                         true,
                         ctx.context.logger,
-                    )) as ContactCreateResult<M>
+                    )) as FeedbackCreateResult<M>
                 }
                 return (await service.mutate(
                     ctx.context.adapter,
@@ -393,7 +393,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                     ctx.body,
                     true,
                     ctx.context.logger,
-                )) as ContactMutationResult<M> | ContactDeleteResult
+                )) as FeedbackMutationResult<M> | FeedbackDeleteResult
             },
         ),
     }
@@ -401,34 +401,34 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
 
 type ModelPath<S extends string> = S extends `${infer H}_${infer T}` ? `${H}-${ModelPath<T>}` : S
 type Camel<S extends string> = S extends `${infer H}_${infer T}` ? `${H}${Capitalize<Camel<T>>}` : S
-type ModelEndpointMap<M extends ContactModels> = {
+type ModelEndpointMap<M extends FeedbackModels> = {
     [K in keyof M & string]: {
         [
             E in keyof Omit<
-                ReturnType<typeof endpointSet<Pick<M, K>, `/contact/${ModelPath<K>}`, true>>,
-                'maintainContact'
+                ReturnType<typeof endpointSet<Pick<M, K>, `/feedback/${ModelPath<K>}`, true>>,
+                'maintainFeedback'
             > as `${Camel<K>}${Capitalize<E & string>}`
-        ]: ReturnType<typeof endpointSet<Pick<M, K>, `/contact/${ModelPath<K>}`, true>>[E]
+        ]: ReturnType<typeof endpointSet<Pick<M, K>, `/feedback/${ModelPath<K>}`, true>>[E]
     }
 }[keyof M & string]
 type Intersection<U> = (U extends unknown ? (value: U) => void : never) extends (value: infer I) => void ? I : never
 
 /** Native endpoints for both fixed-model and discriminated generic operations. */
-export function contact<
-    const F extends Record<string, ContactFields>,
+export function feedback<
+    const F extends Record<string, FeedbackFields>,
     const S extends Record<string, unknown> = Record<string, never>,
     const I extends Record<string, unknown> = Record<string, never>,
     const DS extends Record<string, unknown> = Record<string, never>,
-    const DI extends ContactModel['idempotency'] = undefined,
+    const DI extends FeedbackModel['idempotency'] = undefined,
     const L extends Record<string, unknown> = Record<string, never>,
-    const DL extends ContactModel['list'] | undefined = undefined,
->(configuration: InferredContactOptions<F, S, I, DS, DI, L, DL>) {
+    const DL extends FeedbackModel['list'] | undefined = undefined,
+>(configuration: InferredFeedbackOptions<F, S, I, DS, DI, L, DL>) {
     type M = InferredModels<F, S, I, DS, DI, L, DL>
-    const raw = configuration as unknown as ContactOptions<M>
+    const raw = configuration as unknown as FeedbackOptions<M>
     const mergedModels = mergeModelDefaults(raw.defaults, raw.models) as unknown as M
-    const options: ContactOptions<M> = { ...raw, models: mergedModels }
+    const options: FeedbackOptions<M> = { ...raw, models: mergedModels }
     const schema = buildSchema(options.models) as {
-        [K in keyof M & string as `contact_${K}`]: {
+        [K in keyof M & string as `feedback_${K}`]: {
             modelName: string
             fields: M[K]['fields'] &
                 typeof baseFields &
@@ -438,22 +438,22 @@ export function contact<
     const service = createService(options)
     const models: Record<string, unknown> = {}
     for (const name of Object.keys(options.models)) {
-        const endpoints = endpointSet(service, `/contact/${name.replaceAll('_', '-')}`, true, name)
+        const endpoints = endpointSet(service, `/feedback/${name.replaceAll('_', '-')}`, true, name)
         for (const [key, endpoint] of Object.entries(endpoints)) {
-            if (key === 'maintainContact') continue
+            if (key === 'maintainFeedback') continue
             const camel = name.replace(/_([a-z0-9])/gu, (_, letter: string) => letter.toUpperCase())
             models[camel + key[0]!.toUpperCase() + key.slice(1)] = endpoint
         }
     }
     return {
-        id: 'contact',
+        id: 'feedback',
         options: { ...configuration, models: mergedModels } as unknown as Omit<
-            InferredContactOptions<F, S, I, DS, DI, L, DL>,
+            InferredFeedbackOptions<F, S, I, DS, DI, L, DL>,
             'models'
         > & { models: M },
         schema,
         endpoints: {
-            ...endpointSet<M, '/contact', false>(service, '/contact', false),
+            ...endpointSet<M, '/feedback', false>(service, '/feedback', false),
             ...(models as Intersection<ModelEndpointMap<M>> & {}),
         },
     } satisfies BetterAuthPlugin
@@ -461,6 +461,6 @@ export function contact<
 
 declare module '@better-auth/core' {
     interface BetterAuthPluginRegistry<AuthOptions, Options> {
-        contact: { creator: typeof contact }
+        feedback: { creator: typeof feedback }
     }
 }

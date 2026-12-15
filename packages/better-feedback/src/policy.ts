@@ -1,19 +1,19 @@
 /* oxlint-disable no-await-in-loop -- Short-circuit policy evaluation stops as soon as the outcome is determined. */
-import type { ContactAccessContext, ContactListPolicy, ContactPolicy, ContactSession } from './types'
+import type { FeedbackAccessContext, FeedbackListPolicy, FeedbackPolicy, FeedbackSession } from './types'
 
 const emptyWhere: readonly [] = Object.freeze([])
 export const allowAllScope: { readonly where: readonly [] } = Object.freeze({ where: emptyWhere })
 
-export type ContactRolePolicyOptions = {
+export type FeedbackRolePolicyOptions = {
     roleField?: string | undefined
     commaSeparated?: boolean | undefined
 }
 
-export type ContactStaffListPolicyOptions = ContactRolePolicyOptions & {
+export type FeedbackStaffListPolicyOptions = FeedbackRolePolicyOptions & {
     ownerField?: string | undefined
 }
 
-/** Builds a deduplicated `in` list-access scope, or `false` when empty (up to 100 unique values; larger lists fail with `403 CONTACT_SCOPE`). */
+/** Builds a deduplicated `in` list-access scope, or `false` when empty (up to 100 unique values; larger lists fail with `403 FEEDBACK_SCOPE`). */
 export function scopeIn<F extends string, const V extends string>(
     field: F,
     values: readonly V[],
@@ -38,12 +38,12 @@ export function scopeIn<F extends string, V extends string | number>(
 function normalizeRoles(roles: string | readonly string[]): ReadonlySet<string> {
     const list = typeof roles === 'string' ? [roles] : roles
     if (!Array.isArray(list) || !list.length) {
-        throw new Error('Contact role policy requires at least one role')
+        throw new Error('Feedback role policy requires at least one role')
     }
     const allowed = new Set<string>()
     for (const role of list) {
         if (typeof role !== 'string' || !role.trim()) {
-            throw new Error('Contact role policy requires non-empty string role names')
+            throw new Error('Feedback role policy requires non-empty string role names')
         }
         allowed.add(role.trim())
     }
@@ -52,15 +52,15 @@ function normalizeRoles(roles: string | readonly string[]): ReadonlySet<string> 
 
 function validateFieldName(field: string, name: string): string {
     if (typeof field !== 'string' || !field.trim()) {
-        throw new Error(`Contact ${name} requires a non-empty field name`)
+        throw new Error(`Feedback ${name} requires a non-empty field name`)
     }
     return field
 }
 
 function hasAllowedRole(
-    session: ContactSession,
+    session: FeedbackSession,
     allowed: ReadonlySet<string>,
-    options?: ContactRolePolicyOptions,
+    options?: FeedbackRolePolicyOptions,
 ): boolean {
     if (!session) return false
     const roleField = options?.roleField ?? 'role'
@@ -81,16 +81,16 @@ function hasAllowedRole(
     return false
 }
 
-export const contactPolicy = {
-    anyone(): ContactPolicy {
+export const feedbackPolicy = {
+    anyone(): FeedbackPolicy {
         return () => true
     },
 
-    authenticated(): ContactPolicy {
+    authenticated(): FeedbackPolicy {
         return ({ session }) => session !== null
     },
 
-    owner(ownerField = 'userId'): ContactPolicy {
+    owner(ownerField = 'userId'): FeedbackPolicy {
         const field = validateFieldName(ownerField, 'owner')
         return ({ session, record }) => {
             if (!session || !record) return false
@@ -100,7 +100,7 @@ export const contactPolicy = {
         }
     },
 
-    ownList(ownerField = 'userId'): ContactListPolicy {
+    ownList(ownerField = 'userId'): FeedbackListPolicy {
         const field = validateFieldName(ownerField, 'ownList')
         return ({ session }) =>
             session && typeof session.user.id === 'string' && session.user.id.length > 0
@@ -108,19 +108,19 @@ export const contactPolicy = {
                 : false
     },
 
-    role(roles: string | readonly string[], options?: ContactRolePolicyOptions): ContactPolicy {
+    role(roles: string | readonly string[], options?: FeedbackRolePolicyOptions): FeedbackPolicy {
         const allowed = normalizeRoles(roles)
         if (options?.roleField !== undefined) validateFieldName(options.roleField, 'role field')
         return ({ session }) => hasAllowedRole(session, allowed, options)
     },
 
-    roleList(roles: string | readonly string[], options?: ContactRolePolicyOptions): ContactListPolicy {
+    roleList(roles: string | readonly string[], options?: FeedbackRolePolicyOptions): FeedbackListPolicy {
         const allowed = normalizeRoles(roles)
         if (options?.roleField !== undefined) validateFieldName(options.roleField, 'role field')
         return ({ session }) => (hasAllowedRole(session, allowed, options) ? allowAllScope : false)
     },
 
-    staffOrOwnList(roles: string | readonly string[], options?: ContactStaffListPolicyOptions): ContactListPolicy {
+    staffOrOwnList(roles: string | readonly string[], options?: FeedbackStaffListPolicyOptions): FeedbackListPolicy {
         const allowed = normalizeRoles(roles)
         if (options?.roleField !== undefined) validateFieldName(options.roleField, 'role field')
         const ownerField = validateFieldName(options?.ownerField ?? 'userId', 'staffOrOwnList')
@@ -132,15 +132,15 @@ export const contactPolicy = {
         }
     },
 
-    whenState<const S extends string>(states: S | readonly [S, ...S[]] | readonly S[]): ContactPolicy {
+    whenState<const S extends string>(states: S | readonly [S, ...S[]] | readonly S[]): FeedbackPolicy {
         const list = typeof states === 'string' ? [states] : states
         if (!Array.isArray(list) || !list.length) {
-            throw new Error('Contact whenState policy requires at least one state')
+            throw new Error('Feedback whenState policy requires at least one state')
         }
         const allowed = new Set<string>()
         for (const state of list) {
             if (typeof state !== 'string' || !state.length) {
-                throw new Error('Contact whenState policy requires non-empty string states')
+                throw new Error('Feedback whenState policy requires non-empty string states')
             }
             allowed.add(state)
         }
@@ -150,9 +150,9 @@ export const contactPolicy = {
     transitionMap<const S extends string>(
         transitions: Partial<Record<S, readonly string[]>>,
         options?: { allowNoop?: boolean | undefined },
-    ): ContactPolicy {
+    ): FeedbackPolicy {
         if (transitions === null || typeof transitions !== 'object' || Array.isArray(transitions)) {
-            throw new Error('Contact transitionMap requires a state transition object')
+            throw new Error('Feedback transitionMap requires a state transition object')
         }
         const allowNoop = options?.allowNoop ?? false
         const allowed = new Map<string, ReadonlySet<string>>()
@@ -162,12 +162,12 @@ export const contactPolicy = {
             const targets = (transitions as Record<string, unknown>)[from]
             if (targets === undefined) continue
             if (!Array.isArray(targets)) {
-                throw new Error(`Contact transitionMap targets for "${from}" must be an array`)
+                throw new Error(`Feedback transitionMap targets for "${from}" must be an array`)
             }
             const targetSet = new Set<string>()
             for (const target of targets) {
                 if (typeof target !== 'string' || !target.length) {
-                    throw new Error(`Contact transitionMap targets for "${from}" must be non-empty strings`)
+                    throw new Error(`Feedback transitionMap targets for "${from}" must be non-empty strings`)
                 }
                 targetSet.add(target)
             }
@@ -180,14 +180,14 @@ export const contactPolicy = {
         }
     },
 
-    all<C extends ContactAccessContext = ContactAccessContext>(
+    all<C extends FeedbackAccessContext = FeedbackAccessContext>(
         ...policies: readonly [
             (context: C) => boolean | Promise<boolean>,
             ...((context: C) => boolean | Promise<boolean>)[],
         ]
     ): (context: C) => Promise<boolean> {
         if (!policies.length || policies.some((policy) => typeof policy !== 'function')) {
-            throw new Error('Contact all policy combinator requires at least one policy function')
+            throw new Error('Feedback all policy combinator requires at least one policy function')
         }
         return async (context) => {
             for (const policy of policies) {
@@ -198,14 +198,14 @@ export const contactPolicy = {
         }
     },
 
-    any<C extends ContactAccessContext = ContactAccessContext>(
+    any<C extends FeedbackAccessContext = FeedbackAccessContext>(
         ...policies: readonly [
             (context: C) => boolean | Promise<boolean>,
             ...((context: C) => boolean | Promise<boolean>)[],
         ]
     ): (context: C) => Promise<boolean> {
         if (!policies.length || policies.some((policy) => typeof policy !== 'function')) {
-            throw new Error('Contact any policy combinator requires at least one policy function')
+            throw new Error('Feedback any policy combinator requires at least one policy function')
         }
         return async (context) => {
             for (const policy of policies) {

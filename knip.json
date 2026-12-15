@@ -6,7 +6,7 @@
             "project": ["*.ts", "test/**/*.ts"],
             "ignoreDependencies": ["auth"]
         },
-        "packages/better-contact": {
+        "packages/better-feedback": {
             "entry": ["src/{index,client,client-query}.ts!"],
             "project": ["src/**/*.ts!", "*.config.ts"],
             "ignoreDependencies": ["@arethetypeswrong/cli", "publint"]

@@ -5,7 +5,7 @@ import { object } from './schema'
 const maxCanonicalDepth = 32
 type Encoded = null | boolean | number | string | Encoded[]
 function encode(value: unknown, depth = 0): Encoded {
-    if (depth > maxCanonicalDepth) throw new Error('Contact canonical value exceeds depth limit')
+    if (depth > maxCanonicalDepth) throw new Error('Feedback canonical value exceeds depth limit')
     if (value === undefined) return ['undefined']
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
     if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -18,10 +18,10 @@ function encode(value: unknown, depth = 0): Encoded {
                 .toSorted()
                 .map((key) => [key, encode(value[key], depth + 1)]),
         ]
-    throw new Error('Unsupported contact canonical value')
+    throw new Error('Unsupported feedback canonical value')
 }
 function decode(value: Encoded, depth = 0): unknown {
-    if (depth > maxCanonicalDepth) throw new Error('Invalid contact canonical value')
+    if (depth > maxCanonicalDepth) throw new Error('Invalid feedback canonical value')
     if (!Array.isArray(value)) return value
     if (value[0] === 'undefined') return undefined
     if (value[0] === 'date' && typeof value[1] === 'string') return new Date(value[1])
@@ -30,11 +30,11 @@ function decode(value: Encoded, depth = 0): unknown {
         return Object.fromEntries(
             value.slice(1).map((entry) => {
                 if (!Array.isArray(entry) || typeof entry[0] !== 'string')
-                    throw new Error('Invalid contact canonical value')
+                    throw new Error('Invalid feedback canonical value')
                 return [entry[0], decode(entry[1]!, depth + 1)]
             }),
         )
-    throw new Error('Invalid contact canonical value')
+    throw new Error('Invalid feedback canonical value')
 }
 export function pack(value: unknown): string {
     return JSON.stringify(encode(value))

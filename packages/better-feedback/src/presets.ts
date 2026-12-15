@@ -1,20 +1,20 @@
-import type { ContactStaffListPolicyOptions } from './policy'
-import { contactPolicy } from './policy'
+import type { FeedbackStaffListPolicyOptions } from './policy'
+import { feedbackPolicy } from './policy'
 import { validateStateKey } from './schema'
 import type {
-    ContactAnonymousScopeResolver,
-    ContactChanges,
-    ContactCreateChanges,
-    ContactDefinition,
-    ContactFields,
-    ContactHookContext,
-    ContactListPolicy,
-    ContactModel,
-    ContactModelContext,
-    ContactOperation,
-    ContactPolicy,
-    ContactScope,
-    ContactStoredRecord,
+    FeedbackAnonymousScopeResolver,
+    FeedbackChanges,
+    FeedbackCreateChanges,
+    FeedbackDefinition,
+    FeedbackFields,
+    FeedbackHookContext,
+    FeedbackListPolicy,
+    FeedbackModel,
+    FeedbackModelContext,
+    FeedbackOperation,
+    FeedbackPolicy,
+    FeedbackScope,
+    FeedbackStoredRecord,
 } from './types'
 
 export type UserDeleteAction = 'set null' | 'cascade' | 'restrict' | 'no action'
@@ -54,7 +54,7 @@ export function defineStates<const Keys extends readonly [string, ...string[]]>(
 const allowedDeleteActions = new Set<UserDeleteAction>(['set null', 'cascade', 'restrict', 'no action'])
 
 /** Builds a `schema` mapping linking `userId` to `user.id` with the chosen deletion behavior. */
-export function userReference(onDelete: UserDeleteAction = 'set null'): NonNullable<ContactModel['schema']> {
+export function userReference(onDelete: UserDeleteAction = 'set null'): NonNullable<FeedbackModel['schema']> {
     if (!allowedDeleteActions.has(onDelete)) {
         throw new Error(`Unsupported userReference onDelete action: ${onDelete}`)
     }
@@ -75,8 +75,8 @@ type DefaultPublicFormStates = DefinedStates<readonly ['received']>
 type DefaultInquiryStates = DefinedStates<readonly ['open', 'answered', 'closed']>
 type DefaultTicketStates = DefinedStates<readonly ['open', 'in_progress', 'resolved', 'closed']>
 
-const denyPolicy: ContactPolicy = () => false
-const denyListPolicy: ContactListPolicy = () => false
+const denyPolicy: FeedbackPolicy = () => false
+const denyListPolicy: FeedbackListPolicy = () => false
 
 const defaultUserInquiryList = {
     filters: ['state'],
@@ -90,7 +90,7 @@ const defaultTicketWorkflowList = {
     count: true,
 } as const
 
-type PresetDefinition<F extends ContactFields, S> = {
+type PresetDefinition<F extends FeedbackFields, S> = {
     fields: F
     states: { [T in keyof S & string]: { default?: boolean | undefined } }
 }
@@ -138,43 +138,43 @@ type PresetMergedList<Default, Override> = [Override] extends [never]
           : PresetMergeObjects<Default, PresetDefined<Exclude<Override, undefined>>>
       : PresetMergeObjects<Default, PresetDefined<Override>>
 
-type PresetAccess<D extends ContactDefinition> = {
-    [O in ContactOperation]?:
+type PresetAccess<D extends FeedbackDefinition> = {
+    [O in FeedbackOperation]?:
         | ((
-              context: Omit<ContactModelContext<string, D, O>, 'record' | 'changes' | 'targetState'> & {
-                  record: Readonly<ContactStoredRecord<D>> | null
-                  changes: ContactChanges<D['fields']>
+              context: Omit<FeedbackModelContext<string, D, O>, 'record' | 'changes' | 'targetState'> & {
+                  record: Readonly<FeedbackStoredRecord<D>> | null
+                  changes: FeedbackChanges<D['fields']>
                   targetState: (keyof D['states'] & string) | null
               },
-          ) => O extends 'list' ? false | ContactScope | Promise<false | ContactScope> : boolean | Promise<boolean>)
+          ) => O extends 'list' ? false | FeedbackScope | Promise<false | FeedbackScope> : boolean | Promise<boolean>)
         | undefined
 }
 
-type PresetHook<D extends ContactDefinition, O extends ContactOperation> = (
-    context: Omit<ContactHookContext, 'model' | 'operation' | 'record' | 'changes' | 'targetState'> & {
+type PresetHook<D extends FeedbackDefinition, O extends FeedbackOperation> = (
+    context: Omit<FeedbackHookContext, 'model' | 'operation' | 'record' | 'changes' | 'targetState'> & {
         model: string
         operation: O
-        record: Readonly<ContactStoredRecord<D>> | null
-        changes: [O] extends ['create'] ? ContactCreateChanges<D['fields']> : ContactChanges<D['fields']>
+        record: Readonly<FeedbackStoredRecord<D>> | null
+        changes: [O] extends ['create'] ? FeedbackCreateChanges<D['fields']> : FeedbackChanges<D['fields']>
         targetState: (keyof D['states'] & string) | null
     },
 ) => void | Promise<void>
 
-type PresetStateHooks<D extends ContactDefinition> = {
+type PresetStateHooks<D extends FeedbackDefinition> = {
     beforeEnter?: PresetHook<D, 'create' | 'transition'> | undefined
     afterEnter?: PresetHook<D, 'create' | 'transition'> | undefined
     beforeLeave?: PresetHook<D, 'transition'> | undefined
     afterLeave?: PresetHook<D, 'transition'> | undefined
 }
 
-type PresetHooks<D extends ContactDefinition> = {
-    [O in ContactOperation]?:
+type PresetHooks<D extends FeedbackDefinition> = {
+    [O in FeedbackOperation]?:
         | { before?: PresetHook<D, O> | undefined; after?: PresetHook<D, O> | undefined }
         | undefined
 }
 
 type PresetBaseListField = 'id' | 'userId' | 'state' | 'revision' | 'createdAt' | 'updatedAt'
-type PresetListField<F extends ContactFields> = (keyof F & string) | PresetBaseListField
+type PresetListField<F extends FeedbackFields> = (keyof F & string) | PresetBaseListField
 type PresetListConfig<Field extends string = string> = {
     filters?: readonly Field[] | undefined
     orderBy?: readonly Field[] | undefined
@@ -182,7 +182,7 @@ type PresetListConfig<Field extends string = string> = {
     count?: boolean | undefined
 }
 
-type PresetSharedOptions<F extends ContactFields, S, D extends ContactDefinition, L> = {
+type PresetSharedOptions<F extends FeedbackFields, S, D extends FeedbackDefinition, L> = {
     fields: F
     states?:
         | {
@@ -192,17 +192,17 @@ type PresetSharedOptions<F extends ContactFields, S, D extends ContactDefinition
               }
           }
         | undefined
-    schema?: ContactModel['schema'] | undefined
+    schema?: FeedbackModel['schema'] | undefined
     list?: L | undefined
-    validate?: ContactModel['validate'] | undefined
+    validate?: FeedbackModel['validate'] | undefined
     access?: PresetAccess<D> | undefined
     hooks?: PresetHooks<D> | undefined
 }
 
 function mergeAccess(
-    defaults: NonNullable<ContactModel['access']>,
+    defaults: NonNullable<FeedbackModel['access']>,
     overrides?: Record<string, unknown>,
-): ContactModel['access'] {
+): FeedbackModel['access'] {
     if (!overrides) return defaults
     return {
         ...defaults,
@@ -224,8 +224,8 @@ function mergePresetList<Default extends Record<string, unknown>, Override>(
 
 function mergeUserSchema(
     onUserDelete: UserDeleteAction | undefined,
-    schema?: ContactModel['schema'],
-): NonNullable<ContactModel['schema']> {
+    schema?: FeedbackModel['schema'],
+): NonNullable<FeedbackModel['schema']> {
     const base = userReference(onUserDelete ?? 'set null')
     if (!schema) return base
     const mergedUserId =
@@ -241,7 +241,7 @@ function mergeUserSchema(
 }
 
 export type PublicFormOptions<
-    F extends ContactFields = ContactFields,
+    F extends FeedbackFields = FeedbackFields,
     S extends Record<string, unknown> = Record<string, never>,
     I extends false | undefined = undefined,
     L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
@@ -253,16 +253,16 @@ export type PublicFormOptions<
 > &
     (
         | {
-              anonymousScope: ContactAnonymousScopeResolver
-              replay?: ContactPolicy | undefined
-              rateLimitScope?: ContactAnonymousScopeResolver | undefined
+              anonymousScope: FeedbackAnonymousScopeResolver
+              replay?: FeedbackPolicy | undefined
+              rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
               idempotency?: undefined
           }
         | {
               idempotency: false
               anonymousScope?: never
               replay?: never
-              rateLimitScope?: ContactAnonymousScopeResolver | undefined
+              rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
           }
     ) & {
         idempotency?: I
@@ -270,7 +270,7 @@ export type PublicFormOptions<
 
 /** Preset for unauthenticated/public submission forms requiring explicit idempotency or rate-limit protection. */
 export function publicForm<
-    const F extends ContactFields,
+    const F extends FeedbackFields,
     const S extends Record<string, unknown> = Record<string, never>,
     const I extends false | undefined = undefined,
     const L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
@@ -279,17 +279,17 @@ export function publicForm<
 ): {
     fields: F
     states: PresetEffectiveStates<NoInfer<S>, DefaultPublicFormStates>
-    access: ContactModel['access']
-    schema?: ContactModel['schema'] | undefined
-    validate?: ContactModel['validate'] | undefined
-    hooks?: ContactModel['hooks'] | undefined
-    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    access: FeedbackModel['access']
+    schema?: FeedbackModel['schema'] | undefined
+    validate?: FeedbackModel['validate'] | undefined
+    hooks?: FeedbackModel['hooks'] | undefined
+    rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
 } & (IsPresetIdempotencyFalse<I> extends true
     ? { idempotency: false }
     : {
           idempotency: {
-              anonymousScope: ContactAnonymousScopeResolver
-              replay?: ContactPolicy | undefined
+              anonymousScope: FeedbackAnonymousScopeResolver
+              replay?: FeedbackPolicy | undefined
           }
       }) &
     (PresetHasList<NoInfer<L>> extends true ? { list: NoInfer<L> } : {}) {
@@ -318,8 +318,8 @@ export function publicForm<
               anonymousScope: options.anonymousScope!,
               ...(options.replay !== undefined ? { replay: options.replay } : {}),
           }
-    const baseAccess: NonNullable<ContactModel['access']> = {
-        create: contactPolicy.anyone(),
+    const baseAccess: NonNullable<FeedbackModel['access']> = {
+        create: feedbackPolicy.anyone(),
         read: denyPolicy,
         list: denyListPolicy,
         update: denyPolicy,
@@ -335,7 +335,7 @@ export function publicForm<
         ...(options.list !== undefined ? { list: options.list } : {}),
         ...(options.validate !== undefined ? { validate: options.validate } : {}),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Contravariant hook context narrows identically per model.
-        ...(options.hooks !== undefined ? { hooks: options.hooks as ContactModel['hooks'] } : {}),
+        ...(options.hooks !== undefined ? { hooks: options.hooks as FeedbackModel['hooks'] } : {}),
         ...(options.rateLimitScope !== undefined ? { rateLimitScope: options.rateLimitScope } : {}),
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional preset branches preserve F, S, I, L inference.
@@ -343,9 +343,9 @@ export function publicForm<
 }
 
 export type UserInquiryOptions<
-    F extends ContactFields = ContactFields,
+    F extends FeedbackFields = FeedbackFields,
     S extends Record<string, unknown> = Record<string, never>,
-    I extends ContactModel['idempotency'] | undefined = undefined,
+    I extends FeedbackModel['idempotency'] | undefined = undefined,
     L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 > = PresetSharedOptions<
     F,
@@ -354,35 +354,35 @@ export type UserInquiryOptions<
     L
 > & {
     idempotency?: I | undefined
-    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
     onUserDelete?: UserDeleteAction | undefined
     ownerField?: string | undefined
     staffRoles?: string | readonly string[] | undefined
-    roleOptions?: ContactStaffListPolicyOptions | undefined
+    roleOptions?: FeedbackStaffListPolicyOptions | undefined
     editableInStates?: readonly (keyof PresetEffectiveStates<NoInfer<S>, DefaultInquiryStates> & string)[] | undefined
 }
 
 /** Preset for authenticated user inquiries with optional staff moderation and state-gated owner edits. */
 export function userInquiry<
-    const F extends ContactFields,
+    const F extends FeedbackFields,
     const S extends Record<string, unknown> = Record<string, never>,
-    const I extends ContactModel['idempotency'] | undefined = undefined,
+    const I extends FeedbackModel['idempotency'] | undefined = undefined,
     const L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 >(
     options: UserInquiryOptions<F, S, I, L>,
 ): {
     fields: F
     states: PresetEffectiveStates<NoInfer<S>, DefaultInquiryStates>
-    schema: NonNullable<ContactModel['schema']>
+    schema: NonNullable<FeedbackModel['schema']>
     list: PresetMergedList<typeof defaultUserInquiryList, NoInfer<L>>
-    access: ContactModel['access']
-    validate?: ContactModel['validate'] | undefined
-    hooks?: ContactModel['hooks'] | undefined
-    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    access: FeedbackModel['access']
+    validate?: FeedbackModel['validate'] | undefined
+    hooks?: FeedbackModel['hooks'] | undefined
+    rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
 } & (IsPresetIdempotencyFalse<I> extends true ? { idempotency: false } : { idempotency?: I | undefined }) {
     const ownerField = options.ownerField ?? options.roleOptions?.ownerField ?? 'userId'
-    const owner = contactPolicy.owner(ownerField)
-    const staff = options.staffRoles !== undefined ? contactPolicy.role(options.staffRoles, options.roleOptions) : null
+    const owner = feedbackPolicy.owner(ownerField)
+    const staff = options.staffRoles !== undefined ? feedbackPolicy.role(options.staffRoles, options.roleOptions) : null
     const states = options.states ?? defineStates(['open', 'answered', 'closed'])
     if (options.editableInStates !== undefined) {
         for (const state of options.editableInStates) {
@@ -393,18 +393,18 @@ export function userInquiry<
     }
     const ownerEditable =
         options.editableInStates !== undefined
-            ? contactPolicy.all(owner, contactPolicy.whenState(options.editableInStates))
+            ? feedbackPolicy.all(owner, feedbackPolicy.whenState(options.editableInStates))
             : null
 
-    const baseAccess: NonNullable<ContactModel['access']> = {
-        create: contactPolicy.authenticated(),
-        read: staff ? contactPolicy.any(staff, owner) : owner,
+    const baseAccess: NonNullable<FeedbackModel['access']> = {
+        create: feedbackPolicy.authenticated(),
+        read: staff ? feedbackPolicy.any(staff, owner) : owner,
         list: staff
-            ? contactPolicy.staffOrOwnList(options.staffRoles!, { ...options.roleOptions, ownerField })
-            : contactPolicy.ownList(ownerField),
+            ? feedbackPolicy.staffOrOwnList(options.staffRoles!, { ...options.roleOptions, ownerField })
+            : feedbackPolicy.ownList(ownerField),
         update:
             staff && ownerEditable
-                ? contactPolicy.any(staff, ownerEditable)
+                ? feedbackPolicy.any(staff, ownerEditable)
                 : staff
                   ? staff
                   : ownerEditable
@@ -423,7 +423,7 @@ export function userInquiry<
         ...(options.idempotency !== undefined ? { idempotency: options.idempotency } : {}),
         ...(options.validate !== undefined ? { validate: options.validate } : {}),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Contravariant hook context narrows identically per model.
-        ...(options.hooks !== undefined ? { hooks: options.hooks as ContactModel['hooks'] } : {}),
+        ...(options.hooks !== undefined ? { hooks: options.hooks as FeedbackModel['hooks'] } : {}),
         ...(options.rateLimitScope !== undefined ? { rateLimitScope: options.rateLimitScope } : {}),
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional preset branches preserve F, S, I, L inference.
@@ -431,9 +431,9 @@ export function userInquiry<
 }
 
 export type TicketWorkflowOptions<
-    F extends ContactFields = ContactFields,
+    F extends FeedbackFields = FeedbackFields,
     S extends Record<string, unknown> = Record<string, never>,
-    I extends ContactModel['idempotency'] | undefined = undefined,
+    I extends FeedbackModel['idempotency'] | undefined = undefined,
     L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 > = PresetSharedOptions<
     F,
@@ -443,7 +443,7 @@ export type TicketWorkflowOptions<
 > & {
     staffRoles: string | readonly string[]
     adminRoles?: string | readonly string[] | undefined
-    roleOptions?: ContactStaffListPolicyOptions | undefined
+    roleOptions?: FeedbackStaffListPolicyOptions | undefined
     ownerField?: string | undefined
     onUserDelete?: UserDeleteAction | undefined
     transitions?:
@@ -456,33 +456,33 @@ export type TicketWorkflowOptions<
         | undefined
     allowNoopTransition?: boolean | undefined
     idempotency?: I | undefined
-    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
 }
 
 /** Preset for staff-triaged support workflows with optional transition map and admin-only delete. */
 export function ticketWorkflow<
-    const F extends ContactFields,
+    const F extends FeedbackFields,
     const S extends Record<string, unknown> = Record<string, never>,
-    const I extends ContactModel['idempotency'] | undefined = undefined,
+    const I extends FeedbackModel['idempotency'] | undefined = undefined,
     const L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 >(
     options: TicketWorkflowOptions<F, S, I, L>,
 ): {
     fields: F
     states: PresetEffectiveStates<NoInfer<S>, DefaultTicketStates>
-    schema: NonNullable<ContactModel['schema']>
+    schema: NonNullable<FeedbackModel['schema']>
     list: PresetMergedList<typeof defaultTicketWorkflowList, NoInfer<L>>
-    access: ContactModel['access']
-    validate?: ContactModel['validate'] | undefined
-    hooks?: ContactModel['hooks'] | undefined
-    rateLimitScope?: ContactAnonymousScopeResolver | undefined
+    access: FeedbackModel['access']
+    validate?: FeedbackModel['validate'] | undefined
+    hooks?: FeedbackModel['hooks'] | undefined
+    rateLimitScope?: FeedbackAnonymousScopeResolver | undefined
 } & (IsPresetIdempotencyFalse<I> extends true ? { idempotency: false } : { idempotency?: I | undefined }) {
     const ownerField = options.ownerField ?? options.roleOptions?.ownerField ?? 'userId'
-    const staff = contactPolicy.role(options.staffRoles, options.roleOptions)
-    const owner = contactPolicy.owner(ownerField)
+    const staff = feedbackPolicy.role(options.staffRoles, options.roleOptions)
+    const owner = feedbackPolicy.owner(ownerField)
     const states = options.states ?? defineStates(['open', 'in_progress', 'resolved', 'closed'])
 
-    let transitionPolicy: ContactPolicy = staff
+    let transitionPolicy: FeedbackPolicy = staff
     if (options.transitions !== undefined) {
         for (const [from, targets] of Object.entries(options.transitions)) {
             if (!Object.hasOwn(states, from)) {
@@ -495,23 +495,25 @@ export function ticketWorkflow<
                 }
             }
         }
-        transitionPolicy = contactPolicy.all(
+        transitionPolicy = feedbackPolicy.all(
             staff,
-            contactPolicy.transitionMap(
+            feedbackPolicy.transitionMap(
                 options.transitions,
                 options.allowNoopTransition !== undefined ? { allowNoop: options.allowNoopTransition } : undefined,
             ),
         )
     }
 
-    const baseAccess: NonNullable<ContactModel['access']> = {
-        create: contactPolicy.authenticated(),
-        read: contactPolicy.any(staff, owner),
-        list: contactPolicy.staffOrOwnList(options.staffRoles, { ...options.roleOptions, ownerField }),
+    const baseAccess: NonNullable<FeedbackModel['access']> = {
+        create: feedbackPolicy.authenticated(),
+        read: feedbackPolicy.any(staff, owner),
+        list: feedbackPolicy.staffOrOwnList(options.staffRoles, { ...options.roleOptions, ownerField }),
         update: staff,
         transition: transitionPolicy,
         delete:
-            options.adminRoles !== undefined ? contactPolicy.role(options.adminRoles, options.roleOptions) : denyPolicy,
+            options.adminRoles !== undefined
+                ? feedbackPolicy.role(options.adminRoles, options.roleOptions)
+                : denyPolicy,
     }
 
     const result = {
@@ -523,7 +525,7 @@ export function ticketWorkflow<
         ...(options.idempotency !== undefined ? { idempotency: options.idempotency } : {}),
         ...(options.validate !== undefined ? { validate: options.validate } : {}),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Contravariant hook context narrows identically per model.
-        ...(options.hooks !== undefined ? { hooks: options.hooks as ContactModel['hooks'] } : {}),
+        ...(options.hooks !== undefined ? { hooks: options.hooks as FeedbackModel['hooks'] } : {}),
         ...(options.rateLimitScope !== undefined ? { rateLimitScope: options.rateLimitScope } : {}),
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional preset branches preserve F, S, I, L inference.

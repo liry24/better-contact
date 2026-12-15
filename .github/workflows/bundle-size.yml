@@ -45,10 +45,13 @@ jobs:
             - run: bun run build
               working-directory: head
             - name: Measure base
-              run: bun scripts/measure-bundles.mjs --package-root ../base/packages/better-contact --output bundle-base.json
+              run: |
+                  base_root=../base/packages/better-feedback
+                  [ -d "$base_root" ] || base_root=$(find ../base/packages -mindepth 1 -maxdepth 1 -type d | head -n 1)
+                  bun scripts/measure-bundles.mjs --package-root "$base_root" --output bundle-base.json
               working-directory: head
             - name: Measure pull request
-              run: bun scripts/measure-bundles.mjs --package-root packages/better-contact --output bundle-head.json
+              run: bun scripts/measure-bundles.mjs --package-root packages/better-feedback --output bundle-head.json
               working-directory: head
             - name: Compare
               run: bun scripts/measure-bundles.mjs --compare bundle-base.json bundle-head.json --output bundle-comment.md

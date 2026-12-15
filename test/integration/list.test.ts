@@ -31,7 +31,7 @@ it('intersects allowlisted filters/search/count with permission scopes and order
         const owner = await app.user(),
             other = await app.user()
         for (let index = 0; index < 9; index++) {
-            const entry = await app.auth.api.createContact({
+            const entry = await app.auth.api.createFeedback({
                 headers: index === 8 ? other.headers : owner.headers,
                 body: {
                     model: 'report',
@@ -39,7 +39,7 @@ it('intersects allowlisted filters/search/count with permission scopes and order
                 },
             })
             app.database
-                .prepare('UPDATE contact_report SET createdAt=?,priority=? WHERE id=?')
+                .prepare('UPDATE feedback_report SET createdAt=?,priority=? WHERE id=?')
                 .run(new Date(index < 5 ? 1000 : 2000).toISOString(), index % 3, entry.id)
         }
         const query = {
@@ -54,7 +54,7 @@ it('intersects allowlisted filters/search/count with permission scopes and order
                 const received: string[] = []
                 let cursor: string | undefined
                 do {
-                    const page = await app.auth.api.listContacts({
+                    const page = await app.auth.api.listFeedback({
                         headers: owner.headers,
                         body: { ...query, orderBy: { field, direction }, ...(cursor ? { cursor } : {}) },
                     })
@@ -67,14 +67,14 @@ it('intersects allowlisted filters/search/count with permission scopes and order
                 } while (cursor)
                 const expected = app.database
                     .prepare(
-                        `SELECT id FROM contact_report WHERE userId=? AND text='needle' ORDER BY ${field} ${direction},id ${direction}`,
+                        `SELECT id FROM feedback_report WHERE userId=? AND text='needle' ORDER BY ${field} ${direction},id ${direction}`,
                     )
                     .all(owner.id)
                     .map((row) => row.id)
                 expect(received).toEqual(expected)
                 expect(new Set(received).size).toBe(7)
             }
-        const first = await app.auth.api.listContacts({
+        const first = await app.auth.api.listFeedback({
             headers: owner.headers,
             body: { ...query, orderBy: { field: 'createdAt', direction: 'desc' } },
         })
@@ -105,7 +105,7 @@ it('intersects allowlisted filters/search/count with permission scopes and order
                 )
             ).status,
         ).toBe(400)
-        const hidden = await app.auth.api.listContacts({
+        const hidden = await app.auth.api.listFeedback({
             headers: owner.headers,
             body: { model: 'report', count: true, filters: [{ field: 'userId', value: other.id }] },
         })
@@ -167,11 +167,11 @@ it('lists 100 uniquely timestamped rows on non-id sort without exceeding header 
     })
     try {
         for (let i = 0; i < 100; i++) {
-            const created = await app.auth.api.createContact({
+            const created = await app.auth.api.createFeedback({
                 body: { model: 'feedback', data: { text: `item-${i}` } },
             })
             app.database
-                .prepare('UPDATE contact_feedback SET createdAt=? WHERE id=?')
+                .prepare('UPDATE feedback_feedback SET createdAt=? WHERE id=?')
                 .run(new Date(1_700_000_000_000 + i * 1000).toISOString(), created.id)
         }
         const response = await app.request('list', {
@@ -180,7 +180,7 @@ it('lists 100 uniquely timestamped rows on non-id sort without exceeding header 
             orderBy: { field: 'createdAt', direction: 'desc' },
         })
         expect(response.status).toBe(200)
-        const dateHeaderValue = response.headers.get('x-better-contact-date-paths')
+        const dateHeaderValue = response.headers.get('x-better-feedback-date-paths')
         expect(dateHeaderValue).toBeTruthy()
         expect(dateHeaderValue!.length).toBeLessThan(200)
         expect(JSON.parse(dateHeaderValue!)).toEqual({
@@ -229,13 +229,13 @@ it('tie-breaks tied sort keys numerically across pages when generateId is serial
         const ids: string[] = []
         for (let i = 0; i < 12; i += 1) {
             // oxlint-disable-next-line no-await-in-loop -- Preserve deterministic sequential serial IDs.
-            const created = await app.auth.api.createContact({
+            const created = await app.auth.api.createFeedback({
                 body: { model: 'feedback', data: { text: `serial-${i + 1}` } },
             })
             ids.push(created.id)
         }
         const tiedAt = new Date(1_700_000_000_000).toISOString()
-        app.database.prepare('UPDATE contact_feedback SET createdAt=?').run(tiedAt)
+        app.database.prepare('UPDATE feedback_feedback SET createdAt=?').run(tiedAt)
         const expectedAsc = ids.toSorted((a, b) => Number(a) - Number(b))
         expect(expectedAsc).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'])
 
@@ -245,7 +245,7 @@ it('tie-breaks tied sort keys numerically across pages when generateId is serial
             let cursor: string | undefined
             do {
                 // oxlint-disable-next-line no-await-in-loop -- Cursor pagination is inherently sequential.
-                const page = await app.auth.api.listContacts({
+                const page = await app.auth.api.listFeedback({
                     body: {
                         model: 'feedback',
                         limit: 4,

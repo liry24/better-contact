@@ -14,7 +14,7 @@ jobs:
         steps:
             - uses: danielroe/uppt/pr@65a86313a63b10a6793de6c4ff8614b18e127a71 # v0.6.10
               with:
-                  packages: packages/better-contact
+                  packages: packages/better-feedback
                   token: ${{ secrets.GITHUB_TOKEN }}
             - name: Find the stable release PR
               id: release-pr
@@ -60,7 +60,7 @@ jobs:
         steps:
             - uses: danielroe/uppt/release@65a86313a63b10a6793de6c4ff8614b18e127a71 # v0.6.10
               with:
-                  packages: packages/better-contact
+                  packages: packages/better-feedback
                   token: ${{ secrets.GITHUB_TOKEN }}
     pack:
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref,
@@ -93,22 +93,22 @@ jobs:
               with:
                   checkout: false
                   install: false
-                  packages: packages/better-contact
+                  packages: packages/better-feedback
             - name: Verify the exact release artifact
               env:
                   PACKED_FILES: ${{ steps.pack.outputs.files }}
               run: |
                   tarball=$(jq -er 'if length == 1 then .[0] else error("Expected one release tarball") end' <<< "$PACKED_FILES")
-                  CONTACT_TARBALL="$RUNNER_TEMP/uppt-pack/$tarball" vp run test:consumer
+                  FEEDBACK_TARBALL="$RUNNER_TEMP/uppt-pack/$tarball" vp run test:consumer
             - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with: { node-version: '22.0.0' }
             - name: Verify the same artifact at the library runtime minimum
               env:
                   PACKED_FILES: ${{ steps.pack.outputs.files }}
-                  CONTACT_BETTER_AUTH_VERSION: '1.7.29'
+                  FEEDBACK_BETTER_AUTH_VERSION: '1.7.29'
               run: |
                   tarball=$(jq -er 'if length == 1 then .[0] else error("Expected one release tarball") end' <<< "$PACKED_FILES")
-                  CONTACT_TARBALL="$RUNNER_TEMP/uppt-pack/$tarball" node test/runtime/packed.mjs
+                  FEEDBACK_TARBALL="$RUNNER_TEMP/uppt-pack/$tarball" node test/runtime/packed.mjs
     publish:
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref,
             'refs/tags/v') && needs.pack.outputs.files != '[]'

@@ -5,28 +5,28 @@ import { useAuthQuery } from 'better-auth/client'
 import { atom, onMount } from 'nanostores'
 import type { ReadableAtom } from 'nanostores'
 
-import { buildContactListQuery } from './client-helpers'
-import type { ContactError, ContactFriendlyListQuery } from './client-helpers'
-import type { contact } from './index'
-import type { ContactDefinition, ContactDefinitions, ContactListResult } from './types'
+import { buildFeedbackListQuery } from './client-helpers'
+import type { FeedbackError, FeedbackFriendlyListQuery } from './client-helpers'
+import type { feedback } from './index'
+import type { FeedbackDefinition, FeedbackDefinitions, FeedbackListResult } from './types'
 
-export type ContactQueryOptions = {
+export type FeedbackQueryOptions = {
     auth?: 'required' | 'optional' | undefined
 }
 
-export type ContactListQueryState<D extends ContactDefinition = ContactDefinition, K extends string = string> = {
-    data: ContactListResult<Record<K, D>> | null
-    error: ContactError | null
+export type FeedbackListQueryState<D extends FeedbackDefinition = FeedbackDefinition, K extends string = string> = {
+    data: FeedbackListResult<Record<K, D>> | null
+    error: FeedbackError | null
     isPending: boolean
     isRefetching: boolean
     refetch: () => Promise<void>
 }
 
-export type ContactListQueryView<D extends ContactDefinition = ContactDefinition, K extends string = string> = {
-    readonly list: ReadableAtom<ContactListQueryState<D, K>>
+export type FeedbackListQueryView<D extends FeedbackDefinition = FeedbackDefinition, K extends string = string> = {
+    readonly list: ReadableAtom<FeedbackListQueryState<D, K>>
     readonly hasPrev: boolean
     readonly refetch: () => Promise<void>
-    readonly setQuery: (next: ContactFriendlyListQuery<D>) => Promise<void>
+    readonly setQuery: (next: FeedbackFriendlyListQuery<D>) => Promise<void>
     readonly nextPage: () => Promise<void>
     readonly prevPage: () => Promise<void>
     readonly resetPage: () => Promise<void>
@@ -35,23 +35,23 @@ export type ContactListQueryView<D extends ContactDefinition = ContactDefinition
 
 type DefaultAuth = {
     options: {
-        plugins: readonly [ReturnType<typeof contact>]
+        plugins: readonly [ReturnType<typeof feedback>]
     }
 }
 
 type ServerPlugin<A extends { options: { plugins?: readonly BetterAuthPlugin[] | undefined } }> = Extract<
     NonNullable<A['options']['plugins']>[number],
-    { id: 'contact' }
+    { id: 'feedback' }
 >
 
 type ServerModels<A extends { options: { plugins?: readonly BetterAuthPlugin[] | undefined } }> =
-    ServerPlugin<A> extends { options: { models: infer M extends ContactDefinitions } } ? M : ContactDefinitions
+    ServerPlugin<A> extends { options: { models: infer M extends FeedbackDefinitions } } ? M : FeedbackDefinitions
 
-const contactMutationPattern = /^\/contact\/(?:[a-z][a-z0-9-]*\/)?(?:create|update|transition|delete|bulk)$/u
+const feedbackMutationPattern = /^\/feedback\/(?:[a-z][a-z0-9-]*\/)?(?:create|update|transition|delete|bulk)$/u
 
-function normalizeQueryError(error: unknown): ContactError {
+function normalizeQueryError(error: unknown): FeedbackError {
     if (error !== null && typeof error === 'object') {
-        const normalized: ContactError = {}
+        const normalized: FeedbackError = {}
         if ('code' in error && typeof error.code === 'string') normalized.code = error.code
         if ('message' in error && typeof error.message === 'string') normalized.message = error.message
         if ('status' in error && typeof error.status === 'number') normalized.status = error.status
@@ -59,8 +59,8 @@ function normalizeQueryError(error: unknown): ContactError {
         if (Object.keys(normalized).length > 0) return normalized
     }
     return {
-        code: 'CONTACT_QUERY_FAILED',
-        message: error instanceof Error ? error.message : 'Contact list query failed',
+        code: 'FEEDBACK_QUERY_FAILED',
+        message: error instanceof Error ? error.message : 'Feedback list query failed',
     }
 }
 
@@ -88,53 +88,53 @@ function readSessionState(sessionAtom: { get: () => unknown } | undefined): {
 }
 
 /** Reactive Nanostores list query plugin for Better Auth clients. */
-export function contactQueryClient<
+export function feedbackQueryClient<
     A extends { options: { plugins?: readonly BetterAuthPlugin[] | undefined } } = DefaultAuth,
 >(): {
-    id: 'contact-query'
+    id: 'feedback-query'
     getAtoms: NonNullable<BetterAuthClientPlugin['getAtoms']>
     getActions: (
         $fetch: BetterFetch,
         $store: ClientStore,
     ) => {
-        contactQuery: {
+        feedbackQuery: {
             createListQuery: <K extends keyof ServerModels<A> & string>(
                 model: K,
-                query?: ContactFriendlyListQuery<ServerModels<A>[K]>,
-                options?: ContactQueryOptions,
-            ) => ContactListQueryView<ServerModels<A>[K], K>
+                query?: FeedbackFriendlyListQuery<ServerModels<A>[K]>,
+                options?: FeedbackQueryOptions,
+            ) => FeedbackListQueryView<ServerModels<A>[K], K>
         }
     }
     atomListeners: NonNullable<BetterAuthClientPlugin['atomListeners']>
 } {
     return {
-        id: 'contact-query',
+        id: 'feedback-query',
         getAtoms() {
             return {
-                $contactSignal: atom(false),
+                $feedbackSignal: atom(false),
             }
         },
         atomListeners: [
             {
                 matcher(path) {
-                    return contactMutationPattern.test(path)
+                    return feedbackMutationPattern.test(path)
                 },
-                signal: '$contactSignal',
+                signal: '$feedbackSignal',
             },
         ],
         getActions($fetch, $store) {
-            const contactSignal = $store.atoms.$contactSignal
+            const feedbackSignal = $store.atoms.$feedbackSignal
             const sessionAtom = $store.atoms.session
 
             function createListQuery<K extends keyof ServerModels<A> & string>(
                 model: K,
-                initialQuery?: ContactFriendlyListQuery<ServerModels<A>[K]>,
-                options?: ContactQueryOptions,
-            ): ContactListQueryView<ServerModels<A>[K], K> {
+                initialQuery?: FeedbackFriendlyListQuery<ServerModels<A>[K]>,
+                options?: FeedbackQueryOptions,
+            ): FeedbackListQueryView<ServerModels<A>[K], K> {
                 type D = ServerModels<A>[K]
-                type State = ContactListQueryState<D, K>
+                type State = FeedbackListQueryState<D, K>
                 const authMode = options?.auth ?? 'required'
-                let currentQuery: ContactFriendlyListQuery<D> = initialQuery ? { ...initialQuery } : {}
+                let currentQuery: FeedbackFriendlyListQuery<D> = initialQuery ? { ...initialQuery } : {}
                 let cursorHistory: (string | null | undefined)[] = []
                 let disposed = false
                 let epoch = 0
@@ -239,7 +239,7 @@ export function contactQueryClient<
                             if (isStale()) return
                             const queryState = authQuery.get()
                             setState({
-                                data: (queryState.data ?? ctx.data) as ContactListResult<Record<K, D>> | null,
+                                data: (queryState.data ?? ctx.data) as FeedbackListResult<Record<K, D>> | null,
                                 error: null,
                                 isPending: false,
                                 isRefetching: false,
@@ -279,15 +279,15 @@ export function contactQueryClient<
                     }
                 }) as unknown as BetterFetch
 
-                const authQuery = useAuthQuery<ContactListResult<Record<K, D>>>(
+                const authQuery = useAuthQuery<FeedbackListResult<Record<K, D>>>(
                     $querySignal,
-                    '/contact/list',
+                    '/feedback/list',
                     guardedFetch,
                     () => ({
                         method: 'POST',
                         body: {
                             model,
-                            ...buildContactListQuery(currentQuery),
+                            ...buildFeedbackListQuery(currentQuery),
                         },
                     }),
                 )
@@ -296,7 +296,7 @@ export function contactQueryClient<
                     if (disposed) return () => {}
                     let prevAuth = readSessionState(sessionAtom)
                     const unsubAuthQuery = authQuery.listen(() => {})
-                    const unsubSignal = contactSignal?.listen(() => {
+                    const unsubSignal = feedbackSignal?.listen(() => {
                         if (!disposed && canFetch()) {
                             void refetch()
                         }
@@ -399,7 +399,7 @@ export function contactQueryClient<
             }
 
             return {
-                contactQuery: {
+                feedbackQuery: {
                     createListQuery,
                 },
             }
