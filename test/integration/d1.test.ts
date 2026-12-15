@@ -17,10 +17,24 @@ it.each(['native', 'drizzle'] as const)(
     'persists and races through the real local D1 %s adapter without transactions',
     async (driver) => {
         const worker = new Miniflare({
-            modules: true,
-            script: 'export default {fetch(){return new Response("test")}}',
-            compatibilityDate: '2026-07-30',
-            d1Databases: ['DB'],
+            workers: [
+                {
+                    config: {
+                        name: 'd1-test',
+                        compatibilityDate: '2026-12-08',
+                        manifest: {
+                            mainModule: 'index.mjs',
+                            modules: {
+                                'index.mjs': {
+                                    type: 'esm',
+                                    contents: 'export default {fetch(){return new Response("test")}}',
+                                },
+                            },
+                        },
+                        env: { DB: { type: 'd1', id: 'DB' } },
+                    },
+                },
+            ],
         })
         try {
             const database = await worker.getD1Database('DB')
