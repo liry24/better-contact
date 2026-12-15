@@ -1,13 +1,13 @@
 import { expect, it, vi } from 'vite-plus/test'
 
 import {
-    applyContactBulkResult,
-    createContactSubmitter,
-    mutateContactRecord,
-} from '../../packages/better-contact/src/client-helpers'
-import type { ContactFetchResponse } from '../../packages/better-contact/src/client-helpers'
+    applyFeedbackBulkResult,
+    createFeedbackSubmitter,
+    mutateFeedbackRecord,
+} from '../../packages/better-feedback/src/client-helpers'
+import type { FeedbackFetchResponse } from '../../packages/better-feedback/src/client-helpers'
 
-it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, normalization, and reset', async () => {
+it('createFeedbackSubmitter manages keys, retries, edits, in-flight dedupe, normalization, and reset', async () => {
     const keys: string[] = []
     let counter = 0
     let mode: 'ok' | 'error' | 'replay' | 'output-failed' = 'error'
@@ -35,7 +35,7 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
               replayed: true
           }
 
-    const createFn = vi.fn<(input: CreateMockInput) => Promise<ContactFetchResponse<CreateMockResult>>>(
+    const createFn = vi.fn<(input: CreateMockInput) => Promise<FeedbackFetchResponse<CreateMockResult>>>(
         async (input) => {
             keys.push(input.idempotencyKey)
             if (mode === 'error') {
@@ -78,7 +78,7 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
         },
     )
 
-    const submitter = createContactSubmitter(createFn)
+    const submitter = createFeedbackSubmitter(createFn)
     expect(submitter.pendingKey).toBeNull()
     const dueAt = new Date('2026-10-05T01:02:03.123Z')
 
@@ -148,7 +148,7 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
     const gate = new Promise<void>((resolve) => {
         release = resolve
     })
-    const slowSubmitter = createContactSubmitter(
+    const slowSubmitter = createFeedbackSubmitter(
         async ({ data, idempotencyKey }: { data: { message: string }; idempotencyKey: string }) => {
             await gate
             return {
@@ -174,7 +174,7 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
     expect(pDiff).toEqual({
         data: null,
         error: {
-            code: 'CONTACT_SUBMISSION_IN_FLIGHT',
+            code: 'FEEDBACK_SUBMISSION_IN_FLIGHT',
             status: 409,
             message: 'A different submission is already in progress',
         },
@@ -184,7 +184,7 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
 
     // reset() rotates key after error and rejects invalid custom keys.
     let n = 0
-    const custom = createContactSubmitter(
+    const custom = createFeedbackSubmitter(
         async ({ idempotencyKey }: { data: { message: string }; idempotencyKey: string }) => ({
             data: null,
             error: { code: 'FAIL', status: 500, message: idempotencyKey },
@@ -199,26 +199,26 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
     expect(firstErr.error?.message).toBe('custom-key-00000001')
     expect(secondErr.error?.message).toBe('custom-key-00000002')
 
-    const badCustom = createContactSubmitter(createFn, { generateKey: () => 'too-short' })
+    const badCustom = createFeedbackSubmitter(createFn, { generateKey: () => 'too-short' })
     await expect(async () => badCustom.submit({ message: 'x' })).rejects.toThrow(/16-128/u)
 
-    // 409 CONTACT_IDEMPOTENCY_CONFLICT clears activeKey so the next submit generates a fresh key.
+    // 409 FEEDBACK_IDEMPOTENCY_CONFLICT clears activeKey so the next submit generates a fresh key.
     let conflictSeq = 0
-    const conflictSubmitter = createContactSubmitter(
+    const conflictSubmitter = createFeedbackSubmitter(
         async () => ({
             data: null,
-            error: { code: 'CONTACT_IDEMPOTENCY_CONFLICT', status: 409, message: 'Conflict' },
+            error: { code: 'FEEDBACK_IDEMPOTENCY_CONFLICT', status: 409, message: 'Conflict' },
         }),
         { generateKey: () => `conflict-key-00000${++conflictSeq}` },
     )
     const conflictRes = await conflictSubmitter.submit({ message: 'same' })
-    expect(conflictRes.error?.code).toBe('CONTACT_IDEMPOTENCY_CONFLICT')
+    expect(conflictRes.error?.code).toBe('FEEDBACK_IDEMPOTENCY_CONFLICT')
     expect(conflictSubmitter.pendingKey).toBeNull()
     await conflictSubmitter.submit({ message: 'same' })
     expect(conflictSeq).toBe(2)
 
     // Non-plain objects defining .toJSON() (e.g. URL) produce distinct canonical signatures.
-    const urlSubmitter = createContactSubmitter(
+    const urlSubmitter = createFeedbackSubmitter(
         async ({ data }: { data: { link: URL }; idempotencyKey: string }) => {
             void data
             return { data: null, error: { code: 'TEMP', status: 503, message: 'Retry' } }
@@ -233,24 +233,24 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
     expect(urlSubmitter.pendingKey).not.toBe(firstUrlKey)
 })
 
-it('mutateContactRecord handles conflicts with reload and conditional single retry', async () => {
+it('mutateFeedbackRecord handles conflicts with reload and conditional single retry', async () => {
     const initial = { id: 'r1', revision: 0, state: 'open', message: 'v0' }
     const latest = { id: 'r1', revision: 3, state: 'open', message: 'v3' }
 
-    const nonConflict = await mutateContactRecord(initial, async () => ({
+    const nonConflict = await mutateFeedbackRecord(initial, async () => ({
         data: null,
-        error: { code: 'CONTACT_VALIDATION', status: 400, message: 'bad' },
+        error: { code: 'FEEDBACK_VALIDATION', status: 400, message: 'bad' },
     }))
     expect(nonConflict).toEqual({
         data: null,
-        error: { code: 'CONTACT_VALIDATION', status: 400, message: 'bad' },
+        error: { code: 'FEEDBACK_VALIDATION', status: 400, message: 'bad' },
         conflict: false,
         latest: null,
     })
 
-    const reloadOutcome = await mutateContactRecord(
+    const reloadOutcome = await mutateFeedbackRecord(
         initial,
-        async () => ({ data: null, error: { code: 'CONTACT_CONFLICT', status: 409, message: 'conflict' } }),
+        async () => ({ data: null, error: { code: 'FEEDBACK_CONFLICT', status: 409, message: 'conflict' } }),
         {
             onConflict: 'reload',
             read: async () => ({ data: { record: latest }, error: null }),
@@ -258,14 +258,14 @@ it('mutateContactRecord handles conflicts with reload and conditional single ret
     )
     expect(reloadOutcome).toEqual({
         data: null,
-        error: { code: 'CONTACT_CONFLICT', status: 409, message: 'conflict' },
+        error: { code: 'FEEDBACK_CONFLICT', status: 409, message: 'conflict' },
         conflict: true,
         latest,
     })
 
-    const declinedRetry = await mutateContactRecord(
+    const declinedRetry = await mutateFeedbackRecord(
         initial,
-        async () => ({ data: null, error: { code: 'CONTACT_CONFLICT', status: 409, message: 'conflict' } }),
+        async () => ({ data: null, error: { code: 'FEEDBACK_CONFLICT', status: 409, message: 'conflict' } }),
         {
             onConflict: 'retry',
             read: async () => ({ data: { record: { ...latest, state: 'closed' } }, error: null }),
@@ -277,12 +277,12 @@ it('mutateContactRecord handles conflicts with reload and conditional single ret
     expect(declinedRetry.data).toBeNull()
 
     const revisions: number[] = []
-    const retriedSuccess = await mutateContactRecord(
+    const retriedSuccess = await mutateFeedbackRecord(
         initial,
         async ({ revision }) => {
             revisions.push(revision)
             if (revision === 0) {
-                return { data: null, error: { code: 'CONTACT_CONFLICT', status: 409, message: 'conflict' } }
+                return { data: null, error: { code: 'FEEDBACK_CONFLICT', status: 409, message: 'conflict' } }
             }
             return { data: { id: 'r1', revision: 4 }, error: null }
         },
@@ -301,11 +301,11 @@ it('mutateContactRecord handles conflicts with reload and conditional single ret
     })
 
     const updatedRecord = { id: 'r1', revision: 4, state: 'resolved', message: 'v4' }
-    const retriedWithRecord = await mutateContactRecord(
+    const retriedWithRecord = await mutateFeedbackRecord(
         initial,
         async ({ revision }) =>
             revision === 0
-                ? { data: null, error: { code: 'CONTACT_CONFLICT', status: 409, message: 'conflict' } }
+                ? { data: null, error: { code: 'FEEDBACK_CONFLICT', status: 409, message: 'conflict' } }
                 : { data: { record: updatedRecord }, error: null },
         {
             onConflict: 'retry',
@@ -320,7 +320,7 @@ it('mutateContactRecord handles conflicts with reload and conditional single ret
     })
 })
 
-it('applyContactBulkResult reconciles records positionally without mutating input', () => {
+it('applyFeedbackBulkResult reconciles records positionally without mutating input', () => {
     const records = [
         { id: '1', revision: 0, state: 'open', text: 'one' },
         { id: '2', revision: 1, state: 'open', text: 'two' },
@@ -332,7 +332,7 @@ it('applyContactBulkResult reconciles records positionally without mutating inpu
         { operation: 'delete' as const, id: '3' },
         { operation: 'update' as const, id: 'missing' },
     ]
-    const applied = applyContactBulkResult(records, items, {
+    const applied = applyFeedbackBulkResult(records, items, {
         results: [
             {
                 status: 'success',
@@ -354,7 +354,7 @@ it('applyContactBulkResult reconciles records positionally without mutating inpu
             {
                 status: 'failed',
                 id: 'missing',
-                error: { code: 'CONTACT_CONFLICT', message: 'Stale revision' },
+                error: { code: 'FEEDBACK_CONFLICT', message: 'Stale revision' },
             },
         ],
     })
@@ -364,28 +364,28 @@ it('applyContactBulkResult reconciles records positionally without mutating inpu
         { id: '1', revision: 1, state: 'open', text: 'one-v2' },
         { id: '2', revision: 2, state: 'closed', text: 'two' },
     ])
-    expect(applied.failures).toEqual([{ id: 'missing', code: 'CONTACT_CONFLICT', message: 'Stale revision' }])
+    expect(applied.failures).toEqual([{ id: 'missing', code: 'FEEDBACK_CONFLICT', message: 'Stale revision' }])
     expect(applied.conflictIds).toEqual(['missing'])
     expect(applied.outputFailedIds).toEqual(['2'])
 
-    expect(() => applyContactBulkResult(records, items, { results: [] })).toThrow(RangeError)
+    expect(() => applyFeedbackBulkResult(records, items, { results: [] })).toThrow(RangeError)
     expect(() =>
-        applyContactBulkResult(records, [{ operation: 'update', id: '1' }], {
+        applyFeedbackBulkResult(records, [{ operation: 'update', id: '1' }], {
             results: [{ status: 'failed', id: '2', error: { code: 'ERR', message: 'm' } }],
         }),
     ).toThrow(RangeError)
     expect(() =>
-        applyContactBulkResult(records, [{ operation: 'update', id: '1' }], {
+        applyFeedbackBulkResult(records, [{ operation: 'update', id: '1' }], {
             results: [{ status: 'success', result: { id: '2', revision: 1, record: null, output: 'failed' } }],
         }),
     ).toThrow(RangeError)
     expect(() =>
-        applyContactBulkResult(records, [{ operation: 'update', id: '1' }], {
+        applyFeedbackBulkResult(records, [{ operation: 'update', id: '1' }], {
             results: [{ status: 'success', result: { deleted: true } }],
         }),
     ).toThrow(RangeError)
     expect(() =>
-        applyContactBulkResult(records, [{ operation: 'delete', id: '1' }], {
+        applyFeedbackBulkResult(records, [{ operation: 'delete', id: '1' }], {
             results: [{ status: 'success', result: { id: '1', revision: 1, record: null, output: 'ok' } }],
         }),
     ).toThrow(RangeError)

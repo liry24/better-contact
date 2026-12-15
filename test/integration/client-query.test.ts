@@ -1,9 +1,9 @@
 import { createAuthClient } from 'better-auth/client'
 import { expect, it } from 'vite-plus/test'
 
-import { contactClient } from '../../packages/better-contact/src/client'
-import { contactQueryClient } from '../../packages/better-contact/src/client-query'
-import { contactPolicy, defineStates, userReference } from '../../packages/better-contact/src/index'
+import { feedbackClient } from '../../packages/better-feedback/src/client'
+import { feedbackQueryClient } from '../../packages/better-feedback/src/client-query'
+import { feedbackPolicy, defineStates, userReference } from '../../packages/better-feedback/src/index'
 import { setup } from '../utils'
 
 const waitFor = async (predicate: () => boolean, timeoutMs = 2000) => {
@@ -31,9 +31,9 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
                     count: true,
                 },
                 access: {
-                    create: contactPolicy.anyone(),
+                    create: feedbackPolicy.anyone(),
                     list: () => ({ where: [] }),
-                    transition: contactPolicy.anyone(),
+                    transition: feedbackPolicy.anyone(),
                 },
             },
             inbox: {
@@ -47,9 +47,9 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
                     count: true,
                 },
                 access: {
-                    create: contactPolicy.authenticated(),
-                    list: contactPolicy.ownList(),
-                    transition: contactPolicy.owner(),
+                    create: feedbackPolicy.authenticated(),
+                    list: feedbackPolicy.ownList(),
+                    transition: feedbackPolicy.owner(),
                 },
             },
         },
@@ -57,9 +57,9 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
 
     try {
         // Seed 3 board rows so pagination has 2 pages at limit=2.
-        await app.auth.api.createContact({ body: { model: 'board', data: { title: 'first', category: 'bug' } } })
-        await app.auth.api.createContact({ body: { model: 'board', data: { title: 'second', category: 'bug' } } })
-        await app.auth.api.createContact({ body: { model: 'board', data: { title: 'third', category: 'idea' } } })
+        await app.auth.api.createFeedback({ body: { model: 'board', data: { title: 'first', category: 'bug' } } })
+        await app.auth.api.createFeedback({ body: { model: 'board', data: { title: 'second', category: 'bug' } } })
+        await app.auth.api.createFeedback({ body: { model: 'board', data: { title: 'third', category: 'idea' } } })
 
         // 1. auth: 'optional' works immediately when unauthenticated/anonymous.
         let listCalls = 0
@@ -71,11 +71,11 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
 
         const anonClient = createAuthClient({
             baseURL: 'http://localhost:3000',
-            plugins: [contactClient<typeof app.auth>(), contactQueryClient<typeof app.auth>()],
+            plugins: [feedbackClient<typeof app.auth>(), feedbackQueryClient<typeof app.auth>()],
             fetchOptions: {
                 customFetchImpl: async (input, init) => {
                     const req = new Request(input, init)
-                    if (new URL(req.url).pathname.endsWith('/contact/list')) {
+                    if (new URL(req.url).pathname.endsWith('/feedback/list')) {
                         listCalls++
                         if (delayFirst && listCalls === 1) {
                             await firstGate
@@ -86,7 +86,7 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
             },
         })
 
-        const boardQuery = anonClient.contactQuery.createListQuery(
+        const boardQuery = anonClient.feedbackQuery.createListQuery(
             'board',
             { limit: 2, count: true, orderBy: { field: 'createdAt', direction: 'asc' } },
             { auth: 'optional' },
@@ -116,8 +116,8 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
         await pSlow
         expect(boardQuery.list.get().data?.records.map((r) => r.category)).toEqual(['idea'])
 
-        // Mutation via contactClient triggers atomListeners invalidation and refetches boardQuery.
-        await anonClient.contact.board.create({ data: { title: 'fourth', category: 'idea' } })
+        // Mutation via feedbackClient triggers atomListeners invalidation and refetches boardQuery.
+        await anonClient.feedback.board.create({ data: { title: 'fourth', category: 'idea' } })
         await waitFor(() => (boardQuery.list.get().data?.records.length ?? 0) === 2)
         expect(boardQuery.list.get().data?.records.map((r) => r.title)).toContain('fourth')
 
@@ -126,19 +126,19 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
 
         // 2. auth: 'required' waits for authenticated session before sending setQuery/refetch requests.
         const user = await app.user()
-        await app.auth.api.createContact({
+        await app.auth.api.createFeedback({
             headers: user.headers,
             body: { model: 'inbox', data: { body: 'secret message' } },
         })
         let authListRequests = 0
         const authClient = createAuthClient({
             baseURL: 'http://localhost:3000',
-            plugins: [contactClient<typeof app.auth>(), contactQueryClient<typeof app.auth>()],
+            plugins: [feedbackClient<typeof app.auth>(), feedbackQueryClient<typeof app.auth>()],
             fetchOptions: {
                 headers: user.headers,
                 customFetchImpl: (input, init) => {
                     const req = new Request(input, init)
-                    if (new URL(req.url).pathname.endsWith('/contact/list')) {
+                    if (new URL(req.url).pathname.endsWith('/feedback/list')) {
                         authListRequests++
                     }
                     return app.auth.handler(req)
@@ -146,10 +146,10 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
             },
         })
 
-        const inboxQuery = authClient.contactQuery.createListQuery('inbox', { count: true }, { auth: 'required' })
+        const inboxQuery = authClient.feedbackQuery.createListQuery('inbox', { count: true }, { auth: 'required' })
         const unsubInbox = inboxQuery.list.listen(() => {})
 
-        // While session is null/pending, setQuery must NOT send an unauthenticated /contact/list request.
+        // While session is null/pending, setQuery must NOT send an unauthenticated /feedback/list request.
         await inboxQuery.setQuery({ filters: { state: 'unread' } })
         expect(authListRequests).toBe(0)
 
@@ -197,7 +197,7 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
         unsubInbox()
 
         // 3. prevPage/hasPrev cursor history across 3 pages.
-        const pageView = anonClient.contactQuery.createListQuery(
+        const pageView = anonClient.feedbackQuery.createListQuery(
             'board',
             { limit: 1, orderBy: { field: 'createdAt', direction: 'asc' } },
             { auth: 'optional' },
@@ -233,12 +233,12 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
         const userA = await app.user()
         const userB = await app.user()
         for (let i = 0; i < 3; i++) {
-            await app.auth.api.createContact({
+            await app.auth.api.createFeedback({
                 headers: userA.headers,
                 body: { model: 'inbox', data: { body: `user-a-${i}` } },
             })
         }
-        await app.auth.api.createContact({
+        await app.auth.api.createFeedback({
             headers: userB.headers,
             body: { model: 'inbox', data: { body: 'user-b-0' } },
         })
@@ -247,11 +247,14 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
         let failUserBRequests = false
         const switchedClient = createAuthClient({
             baseURL: 'http://localhost:3000',
-            plugins: [contactClient<typeof app.auth>(), contactQueryClient<typeof app.auth>()],
+            plugins: [feedbackClient<typeof app.auth>(), feedbackQueryClient<typeof app.auth>()],
             fetchOptions: {
                 customFetchImpl: async (input, init) => {
-                    if (failUserBRequests && new URL(new Request(input, init).url).pathname.endsWith('/contact/list')) {
-                        return Response.json({ code: 'CONTACT_ACCESS_DENIED', message: 'Forbidden' }, { status: 403 })
+                    if (
+                        failUserBRequests &&
+                        new URL(new Request(input, init).url).pathname.endsWith('/feedback/list')
+                    ) {
+                        return Response.json({ code: 'FEEDBACK_ACCESS_DENIED', message: 'Forbidden' }, { status: 403 })
                     }
                     const req = new Request(input, init)
                     for (const [k, v] of currentHeaders.entries()) {
@@ -286,7 +289,7 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
             refetch: async () => {},
         })
 
-        const switchQuery = switchedClient.contactQuery.createListQuery('inbox', { limit: 2 }, { auth: 'required' })
+        const switchQuery = switchedClient.feedbackQuery.createListQuery('inbox', { limit: 2 }, { auth: 'required' })
         const unsubSwitch = switchQuery.list.listen(() => {})
         await waitFor(() => !switchQuery.list.get().isPending && switchQuery.list.get().data !== null)
         expect(switchQuery.list.get().data?.records).toHaveLength(2)

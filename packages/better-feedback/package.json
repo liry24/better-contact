@@ -1,13 +1,13 @@
 {
-    "name": "better-contact",
+    "name": "better-feedback",
     "version": "0.0.0",
     "description": "Application-defined feedback, reports, ratings and inquiries for Better Auth",
-    "homepage": "https://github.com/liry24/better-contact#readme",
+    "homepage": "https://github.com/liry24/better-feedback#readme",
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/liry24/better-contact.git",
-        "directory": "packages/better-contact"
+        "url": "git+https://github.com/liry24/better-feedback.git",
+        "directory": "packages/better-feedback"
     },
     "files": [
         "dist",

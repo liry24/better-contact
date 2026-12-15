@@ -19,10 +19,10 @@ function dateMetadata(value: unknown): string {
     const ancestors = new Set<object>()
     let nodes = 0
     function collect(current: unknown, depth: number): string[][] {
-        if (++nodes > 100_000 || depth > dateDepthLimit) throw new Error('Contact output traversal limit')
+        if (++nodes > 100_000 || depth > dateDepthLimit) throw new Error('Feedback output traversal limit')
         if (current instanceof Date) {
             if (depth === 0 || !Number.isFinite(current.getTime()) || current.toJSON !== Date.prototype.toJSON)
-                throw new Error('Unsupported contact date output')
+                throw new Error('Unsupported feedback date output')
             return [[]]
         }
         if (current === null || current === undefined || typeof current === 'string' || typeof current === 'boolean')
@@ -33,10 +33,10 @@ function dateMetadata(value: unknown): string {
             ancestors.has(current) ||
             (!Array.isArray(current) && ![null, Object.prototype].includes(Object.getPrototypeOf(current)))
         )
-            throw new Error('Unsupported contact output value')
+            throw new Error('Unsupported feedback output value')
         const keys = Reflect.ownKeys(current)
         if (keys.length !== (Array.isArray(current) ? current.length + 1 : Object.keys(current).length))
-            throw new Error('Unsupported contact output properties')
+            throw new Error('Unsupported feedback output properties')
         ancestors.add(current)
         const entries: { key: string; paths: string[][] }[] = []
         for (const [key, child] of Object.entries(current)) {
@@ -44,10 +44,10 @@ function dateMetadata(value: unknown): string {
                 Array.isArray(current) &&
                 (!/^(?:0|[1-9]\d*)$/u.test(key) || Number(key) >= current.length || child === undefined)
             )
-                throw new Error('Unsupported contact array output')
+                throw new Error('Unsupported feedback array output')
             const childPaths = collect(child, depth + 1)
             if (childPaths.length && (unsafePathKeys.has(key) || (!Array.isArray(current) && key === '*')))
-                throw new Error('Unsupported contact date output')
+                throw new Error('Unsupported feedback date output')
             entries.push({ key, paths: childPaths })
         }
         ancestors.delete(current)
@@ -70,7 +70,7 @@ function dateMetadata(value: unknown): string {
         ]
     }
     const paths = collect(value, 0)
-    if (paths.length > datePathLimit) throw new Error('Contact date path limit')
+    if (paths.length > datePathLimit) throw new Error('Feedback date path limit')
     // Header values must be ASCII even when a JSON output validator creates Unicode keys.
     const encoded = JSON.stringify({ v: 1, paths }).replace(/[^\x20-\x7e]/gu, (character) =>
         character
@@ -78,7 +78,7 @@ function dateMetadata(value: unknown): string {
             .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
             .join(''),
     )
-    if (encoded.length > dateHeaderLimit) throw new Error('Contact date metadata limit')
+    if (encoded.length > dateHeaderLimit) throw new Error('Feedback date metadata limit')
     return encoded
 }
 function omitMutationRecord(value: unknown): Record<string, unknown> | null {
@@ -86,7 +86,7 @@ function omitMutationRecord(value: unknown): Record<string, unknown> | null {
     return { ...value, record: null, output: 'failed' }
 }
 /** Explicit response headers preserve the ordinary JSON body and native direct-API values. */
-export function contactResponse<T extends object>(context: ResponseHeaders, result: T): T {
+export function feedbackResponse<T extends object>(context: ResponseHeaders, result: T): T {
     let metadata: string
     let output = result
     try {
@@ -107,7 +107,7 @@ export function contactResponse<T extends object>(context: ResponseHeaders, resu
         if (!fallback)
             fail(
                 'OUTPUT',
-                'Contact output exceeds supported transport limits; reduce the page size',
+                'Feedback output exceeds supported transport limits; reduce the page size',
                 'INTERNAL_SERVER_ERROR',
             )
         metadata = dateMetadata(fallback)

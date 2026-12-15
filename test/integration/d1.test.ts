@@ -9,8 +9,8 @@ import { Miniflare } from 'miniflare'
 import { expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contactClient } from '../../packages/better-contact/src/client'
-import { contact } from '../../packages/better-contact/src/index'
+import { feedbackClient } from '../../packages/better-feedback/src/client'
+import { feedback } from '../../packages/better-feedback/src/index'
 import * as schema from '../fixtures/d1-schema'
 
 it.each(['native', 'drizzle'] as const)(
@@ -50,7 +50,7 @@ it.each(['native', 'drizzle'] as const)(
             const jsonOutput = vi.fn<(value: unknown) => z.infer<typeof jsonSchema>>((value) =>
                 jsonSchema.parse(typeof value === 'string' ? JSON.parse(value) : value),
             )
-            const plugin = contact({
+            const plugin = feedback({
                 models: {
                     report: {
                         schema: { modelName: 'submissions', fields: { userId: { fieldName: 'author_id' } } },
@@ -93,7 +93,7 @@ it.each(['native', 'drizzle'] as const)(
             const options = {
                 database,
                 baseURL: 'http://localhost:3000',
-                secret: 'd1-test-contact-secret-at-least-thirty-two-characters',
+                secret: 'd1-test-feedback-secret-at-least-thirty-two-characters',
                 plugins: [plugin],
                 logger: { disabled: true },
             }
@@ -125,7 +125,7 @@ it.each(['native', 'drizzle'] as const)(
                 },
                 idempotencyKey: crypto.randomUUID(),
             }
-            const raced = await Promise.all([auth.api.createContact({ body }), auth.api.createContact({ body })])
+            const raced = await Promise.all([auth.api.createFeedback({ body }), auth.api.createFeedback({ body })])
             expect(new Set(raced.map((result) => result.id)).size).toBe(1)
             expect(raced.filter((result) => !result.replayed)).toHaveLength(1)
             expect(afterCreate).toHaveBeenCalledTimes(1)
@@ -137,19 +137,19 @@ it.each(['native', 'drizzle'] as const)(
             expect(accepted.record?.labels).toEqual([iso])
             const beforeRead = jsonOutput.mock.calls.length
             const stored = await adapter.findOne({
-                model: 'contact_report',
+                model: 'feedback_report',
                 where: [{ field: 'id', value: accepted.id }],
             })
             expect(stored).toMatchObject({ payload: body.data.payload, labels: [iso] })
             expect(jsonOutput).toHaveBeenCalledTimes(beforeRead + 1)
             const client = createAuthClient({
                 baseURL: 'http://localhost:3000',
-                plugins: [contactClient<typeof auth>()],
+                plugins: [feedbackClient<typeof auth>()],
                 fetchOptions: { customFetchImpl: (input, init) => auth.handler(new Request(input, init)) },
             })
             for (const response of [
-                await client.contact.report.list({}),
-                await client.contact.list({ model: 'report' }),
+                await client.feedback.report.list({}),
+                await client.feedback.list({ model: 'report' }),
             ]) {
                 expect(response.error).toBeNull()
                 expect(response.data?.records[0]?.payload).toEqual(body.data.payload)
@@ -159,29 +159,29 @@ it.each(['native', 'drizzle'] as const)(
             const raw = await database.prepare('SELECT body,submissionToken FROM submissions').first()
             expect(raw).toMatchObject({ body: 'stored:hello', submissionToken: expect.stringMatching(/^v1:/u) })
             const transformed = transform.mock.calls.length
-            expect(await auth.api.createContact({ body })).toEqual({
+            expect(await auth.api.createFeedback({ body })).toEqual({
                 model: 'report',
                 id: accepted.id,
                 accepted: true,
                 replayed: true,
             })
             expect(transform).toHaveBeenCalledTimes(transformed)
-            await expect(auth.api.readContact({ body: { model: 'report', id: accepted.id } })).rejects.toMatchObject({
-                body: { code: 'CONTACT_NOT_FOUND' },
+            await expect(auth.api.readFeedback({ body: { model: 'report', id: accepted.id } })).rejects.toMatchObject({
+                body: { code: 'FEEDBACK_NOT_FOUND' },
             })
-            const updated = await auth.api.transitionContact({
+            const updated = await auth.api.transitionFeedback({
                 body: { model: 'report', id: accepted.id, revision: 0, state: 'reviewed' },
             })
             expect(updated.record?.state).toBe('reviewed')
-            const page = await auth.api.listContacts({
+            const page = await auth.api.listFeedback({
                 body: { model: 'report', count: true, filters: [{ field: 'state', value: 'reviewed' }] },
             })
             expect(page.count).toBe(1)
             expect(page.records[0]).not.toHaveProperty('submissionToken')
             expect(page.records[0]).not.toHaveProperty('submissionFingerprint')
             await expect(
-                auth.api.createContact({ body: { ...body, data: { ...body.data, message: 'different' } } }),
-            ).rejects.toMatchObject({ body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+                auth.api.createFeedback({ body: { ...body, data: { ...body.data, message: 'different' } } }),
+            ).rejects.toMatchObject({ body: { code: 'FEEDBACK_IDEMPOTENCY_CONFLICT' } })
         } finally {
             await worker.dispose()
         }

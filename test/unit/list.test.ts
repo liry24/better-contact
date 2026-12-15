@@ -1,7 +1,7 @@
 import { expect, it } from 'vite-plus/test'
 
-import { buildContactListQuery } from '../../packages/better-contact/src/client-helpers'
-import { compareUtf8 } from '../../packages/better-contact/src/list'
+import { buildFeedbackListQuery } from '../../packages/better-feedback/src/client-helpers'
+import { compareUtf8 } from '../../packages/better-feedback/src/list'
 
 const encoder = new TextEncoder()
 
@@ -44,17 +44,17 @@ it('compareUtf8 matches UTF-8 byte order across ASCII, BMP, high BMP, and astral
     }
 })
 
-it('buildContactListQuery normalizes flat filter maps, wildcard search terms, cursors, and undefined keys', () => {
-    expect(buildContactListQuery()).toEqual({})
+it('buildFeedbackListQuery normalizes flat filter maps, wildcard search terms, cursors, and undefined keys', () => {
+    expect(buildFeedbackListQuery()).toEqual({})
     expect(
-        buildContactListQuery({
+        buildFeedbackListQuery({
             cursor: '   ',
             search: { field: 'message', term: ' %_\\ ' },
             filters: { status: undefined, emptyArr: [] },
         }),
     ).toEqual({})
 
-    const built = buildContactListQuery({
+    const built = buildFeedbackListQuery({
         cursor: '  cursor_123  ',
         limit: 25,
         count: true,
@@ -83,7 +83,7 @@ it('buildContactListQuery normalizes flat filter maps, wildcard search terms, cu
     expect(Object.values(built).every((value) => value !== undefined)).toBe(true)
 
     expect(
-        buildContactListQuery({
+        buildFeedbackListQuery({
             filters: [
                 { field: 'state', operator: undefined, value: 'open' },
                 { field: 'score', operator: 'gte', value: 3 },
@@ -101,7 +101,7 @@ it('buildContactListQuery normalizes flat filter maps, wildcard search terms, cu
     })
 
     expect(
-        buildContactListQuery({
+        buildFeedbackListQuery({
             filters: {
                 nanScore: Number.NaN,
                 infScore: Number.POSITIVE_INFINITY,

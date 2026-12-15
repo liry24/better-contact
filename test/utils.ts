@@ -5,19 +5,19 @@ import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
 import { testUtils } from 'better-auth/plugins'
 
-import { contact } from '../packages/better-contact/src/index'
-import type { ContactFields, ContactModel, InferredContactOptions } from '../packages/better-contact/src/index'
+import { feedback } from '../packages/better-feedback/src/index'
+import type { FeedbackFields, FeedbackModel, InferredFeedbackOptions } from '../packages/better-feedback/src/index'
 
 export async function setup<
-    const F extends Record<string, ContactFields>,
+    const F extends Record<string, FeedbackFields>,
     const S extends Record<string, unknown> = Record<string, never>,
     const I extends Record<string, unknown> = Record<string, never>,
     const DS extends Record<string, unknown> = Record<string, never>,
-    const DI extends ContactModel['idempotency'] = undefined,
+    const DI extends FeedbackModel['idempotency'] = undefined,
     const L extends Record<string, unknown> = Record<string, never>,
-    const DL extends ContactModel['list'] | undefined = undefined,
+    const DL extends FeedbackModel['list'] | undefined = undefined,
 >(
-    options: InferredContactOptions<F, S, I, DS, DI, L, DL>,
+    options: InferredFeedbackOptions<F, S, I, DS, DI, L, DL>,
     filename = ':memory:',
     advanced?: BetterAuthOptions['advanced'],
 ) {
@@ -27,11 +27,11 @@ export async function setup<
     const auth = betterAuth({
         database,
         baseURL: 'http://localhost:3000',
-        secret: 'test-contact-secret-at-least-thirty-two-characters',
+        secret: 'test-feedback-secret-at-least-thirty-two-characters',
         emailAndPassword: { enabled: true },
         advanced: { disableOriginCheck: false, disableCSRFCheck: false, ...advanced },
         plugins: [
-            contact(options),
+            feedback(options),
             {
                 ...fixtures,
                 init: (context: Parameters<typeof fixtures.init>[0]) => {
@@ -56,7 +56,7 @@ export async function setup<
             new Request('http://localhost:3000/api/auth/sign-up/email', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json', origin: 'http://localhost:3000' },
-                body: JSON.stringify({ name, email: `${name}@example.com`, password: 'a-long-contact-password' }),
+                body: JSON.stringify({ name, email: `${name}@example.com`, password: 'a-long-feedback-password' }),
             }),
         )
         if (!response.ok) throw new Error(await response.text())
@@ -74,7 +74,7 @@ export async function setup<
         const requestHeaders = new Headers(headers)
         requestHeaders.set('content-type', 'application/json')
         return auth.handler(
-            new Request(`http://localhost:3000/api/auth/contact/${path}`, {
+            new Request(`http://localhost:3000/api/auth/feedback/${path}`, {
                 method: 'POST',
                 headers: requestHeaders,
                 body: JSON.stringify(body),

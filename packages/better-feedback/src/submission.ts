@@ -2,9 +2,9 @@ import type { DBAdapter } from '@better-auth/core/db/adapter'
 
 import { digest } from './canonical'
 import { fail, tableName } from './schema'
-import type { ContactModel, ContactSession, StoredRecord } from './types'
+import type { FeedbackModel, FeedbackSession, StoredRecord } from './types'
 
-export type ContactAdapter = Pick<
+export type FeedbackAdapter = Pick<
     DBAdapter,
     'create' | 'findOne' | 'findMany' | 'count' | 'incrementOne' | 'consumeOne'
 >
@@ -19,8 +19,8 @@ export function validateIdempotencyKey(key: unknown): string {
 }
 
 export async function resolveAnonymousScope(
-    definition: ContactModel,
-    actor: { session: ContactSession; headers: Headers },
+    definition: FeedbackModel,
+    actor: { session: FeedbackSession; headers: Headers },
     model: string,
 ): Promise<string | null> {
     if (actor.session || !definition.idempotency || !definition.idempotency.anonymousScope) return null
@@ -28,14 +28,14 @@ export async function resolveAnonymousScope(
 }
 
 export async function submissionToken(
-    actor: { session: ContactSession },
+    actor: { session: FeedbackSession },
     model: string,
     key: string,
     anonymousScope: string | null,
     managed = false,
     userId?: string | null,
 ) {
-    if (managed) return 'v1:' + (await digest(['contact-token-v1', model, 'managed', userId ?? null, key]))
+    if (managed) return 'v1:' + (await digest(['feedback-token-v1', model, 'managed', userId ?? null, key]))
     const identity = actor.session?.user.id ?? anonymousScope
     if (typeof identity !== 'string' || !identity.length || identity.length > 512)
         fail(
@@ -43,7 +43,7 @@ export async function submissionToken(
             'Protected anonymous creation requires a configured, verified application identity',
             'FORBIDDEN',
         )
-    return 'v1:' + (await digest(['contact-token-v1', model, actor.session ? 'user' : 'anonymous', identity, key]))
+    return 'v1:' + (await digest(['feedback-token-v1', model, actor.session ? 'user' : 'anonymous', identity, key]))
 }
 
 export async function lookupSubmission(adapter: Pick<DBAdapter, 'findOne'>, model: string, token: string) {

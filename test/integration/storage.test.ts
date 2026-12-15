@@ -1,7 +1,7 @@
 /* oxlint-disable vitest/no-conditional-expect -- Each deletion policy intentionally has a different database outcome. */
 import { expect, it } from 'vite-plus/test'
 
-import { contact } from '../../packages/better-contact/src/index'
+import { feedback } from '../../packages/better-feedback/src/index'
 import { setup } from '../utils'
 
 it('uses native table/column mappings and preserves configured user deletion behavior', async () => {
@@ -30,7 +30,7 @@ it('uses native table/column mappings and preserves configured user deletion beh
         })
         try {
             const user = await app.user()
-            const result = await app.auth.api.createContact({
+            const result = await app.auth.api.createFeedback({
                 headers: user.headers,
                 body: { model: 'report', data: { text: 'retained content' } },
             })
@@ -43,7 +43,7 @@ it('uses native table/column mappings and preserves configured user deletion beh
             if (onDelete === 'restrict') expect(remove).toThrow(/FOREIGN KEY/u)
             else {
                 remove()
-                const rows = await app.auth.api.listContacts({ body: { model: 'report' } })
+                const rows = await app.auth.api.listFeedback({ body: { model: 'report' } })
                 expect(rows.records).toHaveLength(onDelete === 'cascade' ? 0 : 1)
                 if (onDelete === 'set null')
                     expect(rows.records[0]).toMatchObject({ id: result.id, userId: null, text: 'retained content' })
@@ -64,17 +64,17 @@ it('rejects aliases that collide or change authoritative base field semantics', 
         { fields: { userId: { references: { model: 'session', field: 'id' } } } },
         { fields: { state: { fieldName: 'text' } } },
     ])
-        expect(() => contact({ models: { report: { idempotency: false as const, ...base, schema } } } as any)).toThrow(
-            /contact/iu,
+        expect(() => feedback({ models: { report: { idempotency: false as const, ...base, schema } } } as any)).toThrow(
+            /feedback/iu,
         )
     expect(() =>
-        contact({
+        feedback({
             models: {
                 one: { ...base, schema: { modelName: 'same' } },
                 two: { ...base, schema: { modelName: 'same' } },
             },
         }),
-    ).toThrow(/contact/iu)
+    ).toThrow(/feedback/iu)
     for (const list of [
         { filters: ['secret'] },
         { orderBy: ['userId'] },
@@ -82,7 +82,7 @@ it('rejects aliases that collide or change authoritative base field semantics', 
         { filters: ['computed'] },
     ])
         expect(() =>
-            contact({
+            feedback({
                 models: {
                     report: {
                         idempotency: false as const,
@@ -96,5 +96,5 @@ it('rejects aliases that collide or change authoritative base field semantics', 
                     },
                 },
             }),
-        ).toThrow(/contact/iu)
+        ).toThrow(/feedback/iu)
 })

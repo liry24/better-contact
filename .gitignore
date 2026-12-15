@@ -4,5 +4,5 @@ dist/
 .contract-*/
 coverage/
 test/generated/
-packages/better-contact/README.md
-packages/better-contact/LICENSE
+packages/better-feedback/README.md
+packages/better-feedback/LICENSE

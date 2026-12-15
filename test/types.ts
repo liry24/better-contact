@@ -5,19 +5,23 @@ import { createAuthClient } from 'better-auth/client'
 import * as v from 'valibot'
 import * as z from 'zod'
 
-import { contactClient } from '../packages/better-contact/src/client'
+import { feedbackClient } from '../packages/better-feedback/src/client'
 import type {
-    ContactCreateBody,
-    ContactCreateChanges as ClientContactCreateChanges,
-    ContactHookStatus,
-    ContactListResult,
-} from '../packages/better-contact/src/client'
-import { contact } from '../packages/better-contact/src/index'
-import type { ContactCreateChanges, ContactModelDefaults, ContactSession } from '../packages/better-contact/src/index'
+    FeedbackCreateBody,
+    FeedbackCreateChanges as ClientFeedbackCreateChanges,
+    FeedbackHookStatus,
+    FeedbackListResult,
+} from '../packages/better-feedback/src/client'
+import { feedback } from '../packages/better-feedback/src/index'
+import type {
+    FeedbackCreateChanges,
+    FeedbackModelDefaults,
+    FeedbackSession,
+} from '../packages/better-feedback/src/index'
 
 const auth = betterAuth({
     plugins: [
-        contact({
+        feedback({
             limits: { createsPerMinute: false },
             models: {
                 feedback: {
@@ -54,12 +58,12 @@ const auth = betterAuth({
         }),
     ],
 })
-const client = createAuthClient({ plugins: [contactClient<typeof auth>()] })
-const defaultClient = createAuthClient({ plugins: [contactClient()] })
+const client = createAuthClient({ plugins: [feedbackClient<typeof auth>()] })
+const defaultClient = createAuthClient({ plugins: [feedbackClient()] })
 const readonlyServer = {
     options: {
         plugins: [
-            contact({
+            feedback({
                 models: {
                     ping: {
                         idempotency: false,
@@ -71,31 +75,33 @@ const readonlyServer = {
         ] as const,
     },
 }
-const readonlyClient = createAuthClient({ plugins: [contactClient<typeof readonlyServer>()] })
-type RegistryCreator = BetterAuthPluginRegistry<unknown, unknown>['contact']['creator']
-const registered: RegistryCreator = contact
+const readonlyClient = createAuthClient({ plugins: [feedbackClient<typeof readonlyServer>()] })
+type RegistryCreator = BetterAuthPluginRegistry<unknown, unknown>['feedback']['creator']
+const registered: RegistryCreator = feedback
 void registered
 const native: DBFieldAttribute = { type: 'string' }
 void native
 void defaultClient
 
 async function assertions() {
-    await readonlyClient.contact.ping.create({ data: { note: 'ok' } })
-    await defaultClient.contact.create({ model: 'any', data: {}, idempotencyKey: crypto.randomUUID() })
-    const list = await client.contact.feedback.list({})
+    await readonlyClient.feedback.ping.create({ data: { note: 'ok' } })
+    await defaultClient.feedback.create({ model: 'any', data: {}, idempotencyKey: crypto.randomUUID() })
+    const list = await client.feedback.feedback.list({})
     const hasMore: boolean | undefined = list.data?.hasMore
-    const listTyped: ContactListResult<never> | undefined = undefined
+    const listTyped: FeedbackListResult<never> | undefined = undefined
     void hasMore
     void listTyped
-    const read = await auth.api.readContact({ body: { model: 'inquiry', id: 'x' } })
+    const read = await auth.api.readFeedback({ body: { model: 'inquiry', id: 'x' } })
     if (read.model === 'inquiry') {
         const question: string = read.record.question
         void question
     }
-    const bulk = await client.contact.bulk({ items: [{ operation: 'delete', model: 'inquiry', id: 'x', revision: 0 }] })
+    const bulk = await client.feedback.bulk({
+        items: [{ operation: 'delete', model: 'inquiry', id: 'x', revision: 0 }],
+    })
     const item = bulk.data?.results[0]
     if (item?.status === 'success' && 'deleted' in item.result) {
-        const status: ContactHookStatus = item.result.hooks.status
+        const status: FeedbackHookStatus = item.result.hooks.status
         void status
     }
     if (item?.status === 'failed') {
@@ -106,7 +112,7 @@ async function assertions() {
         void failedCode
         void failedMessage
     }
-    const result = await auth.api.createContact({ body: { model: 'feedback', data: { score: '3', label: 'hi' } } })
+    const result = await auth.api.createFeedback({ body: { model: 'feedback', data: { score: '3', label: 'hi' } } })
     if (result.model === 'feedback' && !result.replayed && result.record) {
         const n: number = result.record.score
         const state: 'received' | 'reviewed' = result.record.state
@@ -122,24 +128,24 @@ async function assertions() {
         void result.record.secret
         void wrong
     }
-    const bodyRef: ContactCreateBody<{
+    const bodyRef: FeedbackCreateBody<{
         inquiry: { fields: { question: { type: 'string' } }; states: { new: { default: true } } }
     }> = {
         model: 'inquiry',
         data: { question: 'hello' },
         idempotencyKey: crypto.randomUUID(),
     }
-    await client.contact.create(bodyRef)
+    await client.feedback.create(bodyRef)
     // @ts-expect-error A keyed model requires its key.
-    await client.contact.create({ model: 'inquiry', data: { question: 'hello' } })
-    await client.contact.create({
+    await client.feedback.create({ model: 'inquiry', data: { question: 'hello' } })
+    await client.feedback.create({
         model: 'inquiry',
         data: { question: 'hello' },
         idempotencyKey: crypto.randomUUID(),
         // @ts-expect-error Clients cannot choose an authoritative actor scope.
         scope: 'someone-else',
     })
-    const receipt = await client.contact.create({
+    const receipt = await client.feedback.create({
         model: 'inquiry',
         data: { question: 'hello' },
         idempotencyKey: crypto.randomUUID(),
@@ -151,9 +157,9 @@ async function assertions() {
         void receipt.data.record
     }
     // @ts-expect-error Disabled models reject unused keys.
-    await client.contact.create({ model: 'feedback', data: { score: '3', label: 'hi' }, idempotencyKey: 'unused' })
-    await client.contact.transition({ model: 'inquiry', id: 'x', revision: 0, state: 'answered' })
-    await auth.api.maintainContact({
+    await client.feedback.create({ model: 'feedback', data: { score: '3', label: 'hi' }, idempotencyKey: 'unused' })
+    await client.feedback.transition({ model: 'inquiry', id: 'x', revision: 0, state: 'answered' })
+    await auth.api.maintainFeedback({
         body: {
             operation: 'create',
             model: 'feedback',
@@ -162,7 +168,7 @@ async function assertions() {
             userId: null,
         },
     })
-    await auth.api.maintainContact({
+    await auth.api.maintainFeedback({
         body: {
             operation: 'create',
             model: 'inquiry',
@@ -171,46 +177,46 @@ async function assertions() {
             userId: 'user-1',
         },
     })
-    await auth.api.maintainContact({
+    await auth.api.maintainFeedback({
         // @ts-expect-error Disabled idempotency models reject keys in maintenance create too.
         body: { operation: 'create', model: 'feedback', data: { score: '3', label: 'hi' }, idempotencyKey: 'unused' },
     })
     // @ts-expect-error Zod input must be string.
-    await auth.api.createContact({ body: { model: 'feedback', data: { score: 3, label: 'hi' } } })
+    await auth.api.createFeedback({ body: { model: 'feedback', data: { score: 3, label: 'hi' } } })
     // @ts-expect-error Valibot input must be string.
-    await client.contact.create({ model: 'feedback', data: { score: '3', label: 3 } })
+    await client.feedback.create({ model: 'feedback', data: { score: '3', label: 3 } })
     // @ts-expect-error Fields from another model are rejected.
-    await client.contact.create({ model: 'inquiry', data: { score: '3', label: 'hi' } })
+    await client.feedback.create({ model: 'inquiry', data: { score: '3', label: 'hi' } })
     // @ts-expect-error Managed fields cannot be supplied.
-    await client.contact.create({ model: 'feedback', data: { score: '3', label: 'hi', priority: 1 } })
+    await client.feedback.create({ model: 'feedback', data: { score: '3', label: 'hi', priority: 1 } })
     // @ts-expect-error Resolve fields are also managed and cannot be supplied on public create.
-    await client.contact.create({ model: 'feedback', data: { score: '3', label: 'hi', resolved: 'spoof' } })
+    await client.feedback.create({ model: 'feedback', data: { score: '3', label: 'hi', resolved: 'spoof' } })
     // @ts-expect-error Unknown model.
-    await client.contact.create({ model: 'other', data: {} })
+    await client.feedback.create({ model: 'other', data: {} })
     // @ts-expect-error State belongs to another model.
-    await client.contact.transition({ model: 'inquiry', id: 'x', revision: 0, state: 'reviewed' })
+    await client.feedback.transition({ model: 'inquiry', id: 'x', revision: 0, state: 'reviewed' })
     // @ts-expect-error Update cannot set state.
-    await client.contact.update({ model: 'inquiry', id: 'x', revision: 0, data: { state: 'answered' } })
+    await client.feedback.update({ model: 'inquiry', id: 'x', revision: 0, data: { state: 'answered' } })
     // @ts-expect-error Maintenance is server-only.
-    await client.maintainContact({})
-    // @ts-expect-error No contact maintenance HTTP path is inferred.
-    await client.contact.maintain({})
-    const createdFeedback = await client.contact.feedback.create({ data: { score: '3', label: 'hi' } })
+    await client.maintainFeedback({})
+    // @ts-expect-error No feedback maintenance HTTP path is inferred.
+    await client.feedback.maintain({})
+    const createdFeedback = await client.feedback.feedback.create({ data: { score: '3', label: 'hi' } })
     if (createdFeedback.data && !createdFeedback.data.replayed && createdFeedback.data.record) {
         const resolvedRegion: string = createdFeedback.data.record.resolved
         void resolvedRegion
     }
-    type CreateChangesMatch = ContactCreateChanges<{
+    type CreateChangesMatch = FeedbackCreateChanges<{
         msg: { type: 'string' }
         opt: { type: 'string'; required: false }
     }>
-    const clientCreateChanges: ClientContactCreateChanges<{
+    const clientCreateChanges: ClientFeedbackCreateChanges<{
         msg: { type: 'string' }
         opt: { type: 'string'; required: false }
     }> = { msg: 'ok' }
     const serverCreateChanges: CreateChangesMatch = clientCreateChanges
-    const checkDefaults: ContactModelDefaults = { states: { open: { default: true } }, idempotency: false }
-    const checkSession: ContactSession = null
+    const checkDefaults: FeedbackModelDefaults = { states: { open: { default: true } }, idempotency: false }
+    const checkSession: FeedbackSession = null
     void serverCreateChanges
     void checkDefaults
     void checkSession

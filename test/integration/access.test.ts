@@ -28,20 +28,20 @@ it('validates updates before record lookup across entry points and authorizes no
         },
     })
     try {
-        const saved = await app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'saved' } } })
+        const saved = await app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'saved' } } })
         const invalid = [
-            { data: { unknown: 'x' }, code: 'CONTACT_FIELDS' },
-            { data: { managed: 1 }, code: 'CONTACT_FIELDS' },
-            { data: { score: 'wrong' }, code: 'CONTACT_FIELDS' },
-            { data: { message: '' }, code: 'CONTACT_VALIDATION' },
-            { data: { message: 'x'.repeat(128) }, code: 'CONTACT_SIZE' },
+            { data: { unknown: 'x' }, code: 'FEEDBACK_FIELDS' },
+            { data: { managed: 1 }, code: 'FEEDBACK_FIELDS' },
+            { data: { score: 'wrong' }, code: 'FEEDBACK_FIELDS' },
+            { data: { message: '' }, code: 'FEEDBACK_VALIDATION' },
+            { data: { message: 'x'.repeat(128) }, code: 'FEEDBACK_SIZE' },
         ]
         for (const id of [saved.id, 'missing-id']) {
             for (const { data, code } of invalid) {
                 const body = { model: 'feedback' as const, id, revision: 0, data }
-                await expect(app.auth.api.updateContact({ body } as any)).rejects.toMatchObject({ body: { code } })
+                await expect(app.auth.api.updateFeedback({ body } as any)).rejects.toMatchObject({ body: { code } })
                 await expect(
-                    app.auth.api.feedbackUpdateContact({ body: { id, revision: 0, data } } as any),
+                    app.auth.api.feedbackUpdateFeedback({ body: { id, revision: 0, data } } as any),
                 ).rejects.toMatchObject({ body: { code } })
                 for (const [path, input] of [
                     ['update', body],
@@ -52,7 +52,7 @@ it('validates updates before record lookup across entry points and authorizes no
                     expect(await response.json()).toMatchObject({ code })
                 }
                 expect(
-                    await app.auth.api.bulkContacts({ body: { items: [{ ...body, operation: 'update' }] } } as any),
+                    await app.auth.api.bulkFeedback({ body: { items: [{ ...body, operation: 'update' }] } } as any),
                 ).toEqual({
                     results: [{ status: 'failed', id, error: { code, message: expect.any(String) } }],
                 })
@@ -60,7 +60,7 @@ it('validates updates before record lookup across entry points and authorizes no
             // Maintenance accepts managed fields but still validates every other malformed update.
             for (const { data, code } of invalid.filter((item) => !Object.hasOwn(item.data, 'managed')))
                 await expect(
-                    app.auth.api.maintainContact({
+                    app.auth.api.maintainFeedback({
                         body: { model: 'feedback', id, revision: 0, data, operation: 'update' },
                     } as any),
                 ).rejects.toMatchObject({ body: { code } })
@@ -68,19 +68,19 @@ it('validates updates before record lookup across entry points and authorizes no
         expect(update).not.toHaveBeenCalled()
         for (const id of [saved.id, 'missing-id'])
             await expect(
-                app.auth.api.updateContact({
+                app.auth.api.updateFeedback({
                     body: { model: 'feedback', id, revision: 0, data: { message: 'valid' } },
                 }),
-            ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+            ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
         expect(before).not.toHaveBeenCalled()
-        expect(app.database.prepare('SELECT message,managed,revision FROM contact_feedback').all()).toEqual([
+        expect(app.database.prepare('SELECT message,managed,revision FROM feedback_feedback').all()).toEqual([
             { message: 'saved', managed: 0, revision: 0 },
         ])
         allowed = true
         normalize.mockClear()
         onUpdate.mockClear()
         update.mockClear()
-        const result = await app.auth.api.updateContact({
+        const result = await app.auth.api.updateFeedback({
             body: { model: 'feedback', id: saved.id, revision: 0, data: { message: ' next ' } },
         })
         expect(result.record).toMatchObject({ message: 'next', managed: 7, revision: 1 })
@@ -133,58 +133,58 @@ it('denies missing, false and undefined access before lifecycle hooks for HTTP a
     })
     try {
         const body = { model: 'feedback' as const, data: { message: 'saved' }, idempotencyKey: crypto.randomUUID() }
-        const saved = await app.auth.api.createContact({ body })
+        const saved = await app.auth.api.createFeedback({ body })
         before.mockClear()
         after.mockClear()
         const target = { model: 'feedback' as const, id: saved.id }
         for (const denial of [false, undefined]) {
             // Exercise a JavaScript callback with a bad return without relaxing the public TypeScript contract.
             Object.assign(access, Object.fromEntries(Object.keys(access).map((operation) => [operation, () => denial])))
-            await expect(app.auth.api.createContact({ body })).rejects.toMatchObject({
-                body: { code: 'CONTACT_ACCESS_DENIED' },
+            await expect(app.auth.api.createFeedback({ body })).rejects.toMatchObject({
+                body: { code: 'FEEDBACK_ACCESS_DENIED' },
             })
             expect(
                 (await app.request('feedback/create', { data: body.data, idempotencyKey: crypto.randomUUID() })).status,
             ).toBe(403)
-            await expect(app.auth.api.listContacts({ body: { model: 'feedback', count: true } })).rejects.toMatchObject(
-                { body: { code: 'CONTACT_ACCESS_DENIED' } },
+            await expect(app.auth.api.listFeedback({ body: { model: 'feedback', count: true } })).rejects.toMatchObject(
+                { body: { code: 'FEEDBACK_ACCESS_DENIED' } },
             )
             expect((await app.request('feedback/list', {})).status).toBe(403)
-            await expect(app.auth.api.readContact({ body: target })).rejects.toMatchObject({
-                body: { code: 'CONTACT_NOT_FOUND' },
+            await expect(app.auth.api.readFeedback({ body: target })).rejects.toMatchObject({
+                body: { code: 'FEEDBACK_NOT_FOUND' },
             })
             await expect(
-                app.auth.api.updateContact({ body: { ...target, revision: 0, data: { message: 'changed' } } }),
-            ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
+                app.auth.api.updateFeedback({ body: { ...target, revision: 0, data: { message: 'changed' } } }),
+            ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
             // No-op transitions still need permission before skipping persistence and hooks.
             await expect(
-                app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'received' } }),
-            ).rejects.toMatchObject({ body: { code: 'CONTACT_NOT_FOUND' } })
-            await expect(app.auth.api.deleteContact({ body: { ...target, revision: 0 } })).rejects.toMatchObject({
-                body: { code: 'CONTACT_NOT_FOUND' },
+                app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'received' } }),
+            ).rejects.toMatchObject({ body: { code: 'FEEDBACK_NOT_FOUND' } })
+            await expect(app.auth.api.deleteFeedback({ body: { ...target, revision: 0 } })).rejects.toMatchObject({
+                body: { code: 'FEEDBACK_NOT_FOUND' },
             })
             expect(
-                await app.auth.api.bulkContacts({ body: { items: [{ ...target, revision: 0, operation: 'delete' }] } }),
+                await app.auth.api.bulkFeedback({ body: { items: [{ ...target, revision: 0, operation: 'delete' }] } }),
             ).toEqual({
                 results: [
                     {
                         status: 'failed',
                         id: target.id,
-                        error: { code: 'CONTACT_NOT_FOUND', message: 'Contact record unavailable' },
+                        error: { code: 'FEEDBACK_NOT_FOUND', message: 'Feedback record unavailable' },
                     },
                 ],
             })
         }
         await expect(
-            app.auth.api.unconfiguredCreateContact({ body: { data: { message: 'denied' } } }),
-        ).rejects.toMatchObject({ body: { code: 'CONTACT_ACCESS_DENIED' } })
+            app.auth.api.unconfiguredCreateFeedback({ body: { data: { message: 'denied' } } }),
+        ).rejects.toMatchObject({ body: { code: 'FEEDBACK_ACCESS_DENIED' } })
         expect((await app.request('unconfigured/list', {})).status).toBe(403)
         expect(before).not.toHaveBeenCalled()
         expect(after).not.toHaveBeenCalled()
-        expect(app.database.prepare('SELECT message,revision FROM contact_feedback').all()).toEqual([
+        expect(app.database.prepare('SELECT message,revision FROM feedback_feedback').all()).toEqual([
             { message: 'saved', revision: 0 },
         ])
-        expect(app.database.prepare('SELECT count(*) AS n FROM contact_unconfigured').get()?.n).toBe(0)
+        expect(app.database.prepare('SELECT count(*) AS n FROM feedback_unconfigured').get()?.n).toBe(0)
     } finally {
         app.close()
     }
@@ -230,7 +230,7 @@ it('fails closed on non-APIError policy exceptions while rethrowing explicit API
         },
     })
     try {
-        const saved = await app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'initial' } } })
+        const saved = await app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'initial' } } })
         before.mockClear()
         const target = { model: 'feedback' as const, id: saved.id }
 
@@ -244,25 +244,25 @@ it('fails closed on non-APIError policy exceptions while rethrowing explicit API
             delete: boomPolicy,
         })
         await expect(
-            app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'blocked' } } }),
-        ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_ACCESS_DENIED' } })
-        await expect(app.auth.api.listContacts({ body: { model: 'feedback' } })).rejects.toMatchObject({
+            app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'blocked' } } }),
+        ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_ACCESS_DENIED' } })
+        await expect(app.auth.api.listFeedback({ body: { model: 'feedback' } })).rejects.toMatchObject({
             statusCode: 403,
-            body: { code: 'CONTACT_ACCESS_DENIED' },
+            body: { code: 'FEEDBACK_ACCESS_DENIED' },
         })
-        await expect(app.auth.api.readContact({ body: target })).rejects.toMatchObject({
+        await expect(app.auth.api.readFeedback({ body: target })).rejects.toMatchObject({
             statusCode: 404,
-            body: { code: 'CONTACT_NOT_FOUND' },
+            body: { code: 'FEEDBACK_NOT_FOUND' },
         })
         await expect(
-            app.auth.api.updateContact({ body: { ...target, revision: 0, data: { message: 'x' } } }),
-        ).rejects.toMatchObject({ statusCode: 404, body: { code: 'CONTACT_NOT_FOUND' } })
+            app.auth.api.updateFeedback({ body: { ...target, revision: 0, data: { message: 'x' } } }),
+        ).rejects.toMatchObject({ statusCode: 404, body: { code: 'FEEDBACK_NOT_FOUND' } })
         await expect(
-            app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'reviewed' } }),
-        ).rejects.toMatchObject({ statusCode: 404, body: { code: 'CONTACT_NOT_FOUND' } })
-        await expect(app.auth.api.deleteContact({ body: { ...target, revision: 0 } })).rejects.toMatchObject({
+            app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'reviewed' } }),
+        ).rejects.toMatchObject({ statusCode: 404, body: { code: 'FEEDBACK_NOT_FOUND' } })
+        await expect(app.auth.api.deleteFeedback({ body: { ...target, revision: 0 } })).rejects.toMatchObject({
             statusCode: 404,
-            body: { code: 'CONTACT_NOT_FOUND' },
+            body: { code: 'FEEDBACK_NOT_FOUND' },
         })
 
         // Explicit APIError instances thrown by access policies are rethrown as-is.
@@ -275,23 +275,23 @@ it('fails closed on non-APIError policy exceptions while rethrowing explicit API
             delete: customPolicy,
         })
         await expect(
-            app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'blocked' } } }),
+            app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'blocked' } } }),
         ).rejects.toMatchObject({ statusCode: 429, body: { code: 'CUSTOM_POLICY_ERROR', message: 'Quota exhausted' } })
-        await expect(app.auth.api.listContacts({ body: { model: 'feedback' } })).rejects.toMatchObject({
+        await expect(app.auth.api.listFeedback({ body: { model: 'feedback' } })).rejects.toMatchObject({
             statusCode: 429,
             body: { code: 'CUSTOM_POLICY_ERROR' },
         })
-        await expect(app.auth.api.readContact({ body: target })).rejects.toMatchObject({
+        await expect(app.auth.api.readFeedback({ body: target })).rejects.toMatchObject({
             statusCode: 429,
             body: { code: 'CUSTOM_POLICY_ERROR' },
         })
         await expect(
-            app.auth.api.updateContact({ body: { ...target, revision: 0, data: { message: 'x' } } }),
+            app.auth.api.updateFeedback({ body: { ...target, revision: 0, data: { message: 'x' } } }),
         ).rejects.toMatchObject({ statusCode: 429, body: { code: 'CUSTOM_POLICY_ERROR' } })
         await expect(
-            app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'reviewed' } }),
+            app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'reviewed' } }),
         ).rejects.toMatchObject({ statusCode: 429, body: { code: 'CUSTOM_POLICY_ERROR' } })
-        await expect(app.auth.api.deleteContact({ body: { ...target, revision: 0 } })).rejects.toMatchObject({
+        await expect(app.auth.api.deleteFeedback({ body: { ...target, revision: 0 } })).rejects.toMatchObject({
             statusCode: 429,
             body: { code: 'CUSTOM_POLICY_ERROR' },
         })
@@ -360,32 +360,32 @@ it('rejects boolean returns and raw errors in before hooks while preserving thro
         },
     })
     try {
-        const created = await app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'seed' } } })
+        const created = await app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'seed' } } })
         const target = { model: 'feedback' as const, id: created.id }
         afterHook.mockClear()
 
         for (const [hookTarget, invoke] of [
-            ['create', () => app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'nope' } } })],
-            ['enter', () => app.auth.api.createContact({ body: { model: 'feedback', data: { message: 'nope' } } })],
-            ['read', () => app.auth.api.readContact({ body: target })],
-            ['list', () => app.auth.api.listContacts({ body: { model: 'feedback' } })],
+            ['create', () => app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'nope' } } })],
+            ['enter', () => app.auth.api.createFeedback({ body: { model: 'feedback', data: { message: 'nope' } } })],
+            ['read', () => app.auth.api.readFeedback({ body: target })],
+            ['list', () => app.auth.api.listFeedback({ body: { model: 'feedback' } })],
             [
                 'update',
-                () => app.auth.api.updateContact({ body: { ...target, revision: 0, data: { message: 'changed' } } }),
+                () => app.auth.api.updateFeedback({ body: { ...target, revision: 0, data: { message: 'changed' } } }),
             ],
             [
                 'transition',
-                () => app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'reviewed' } }),
+                () => app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'reviewed' } }),
             ],
-            ['leave', () => app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'reviewed' } })],
-            ['delete', () => app.auth.api.deleteContact({ body: { ...target, revision: 0 } })],
+            ['leave', () => app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'reviewed' } })],
+            ['delete', () => app.auth.api.deleteFeedback({ body: { ...target, revision: 0 } })],
         ] as const) {
             activeBeforeTarget = hookTarget
             for (const badMode of ['boolean', 'raw'] as const) {
                 mode = badMode
                 await expect(invoke()).rejects.toMatchObject({
                     statusCode: 500,
-                    body: { code: 'CONTACT_HOOK_FAILED', message: 'Contact before hook failed' },
+                    body: { code: 'FEEDBACK_HOOK_FAILED', message: 'Feedback before hook failed' },
                 })
             }
             mode = 'api'
@@ -395,7 +395,7 @@ it('rejects boolean returns and raw errors in before hooks while preserving thro
             })
         }
         expect(afterHook).not.toHaveBeenCalled()
-        expect(app.database.prepare('SELECT message,state,revision FROM contact_feedback').all()).toEqual([
+        expect(app.database.prepare('SELECT message,state,revision FROM feedback_feedback').all()).toEqual([
             { message: 'seed', state: 'received', revision: 0 },
         ])
     } finally {
@@ -465,23 +465,23 @@ it('reports completed, skipped, and failed after hooks and rejects boolean retur
     })
     try {
         // Models with no configured after hooks report skipped.
-        const unhooked = await app.auth.api.createContact({
+        const unhooked = await app.auth.api.createFeedback({
             body: { model: 'unhooked', data: { message: 'hello' } },
         })
         expect(unhooked.hooks).toEqual({ status: 'skipped', failed: [] })
 
         // Healthy hooks report completed.
-        const first = await app.auth.api.createContact({
+        const first = await app.auth.api.createFeedback({
             body: { model: 'feedback', data: { message: 'hello' } },
         })
         expect(first.hooks).toEqual({ status: 'completed', failed: [] })
 
         // No-op update and no-op transition report skipped even when after hooks are configured.
-        const noopUpdate = await app.auth.api.updateContact({
+        const noopUpdate = await app.auth.api.updateFeedback({
             body: { model: 'feedback', id: first.id, revision: 0, data: {} },
         })
         expect(noopUpdate.hooks).toEqual({ status: 'skipped', failed: [] })
-        const noopTransition = await app.auth.api.transitionContact({
+        const noopTransition = await app.auth.api.transitionFeedback({
             body: { model: 'feedback', id: first.id, revision: 0, state: 'received' },
         })
         expect(noopTransition.hooks).toEqual({ status: 'skipped', failed: [] })
@@ -489,21 +489,21 @@ it('reports completed, skipped, and failed after hooks and rejects boolean retur
         // Boolean return or thrown error in create.after + afterEnter marks failed and calls onHookError.
         createAfterMode = 'boolean'
         enterAfterFail = true
-        const failedCreate = await app.auth.api.createContact({
+        const failedCreate = await app.auth.api.createFeedback({
             body: { model: 'feedback', data: { message: 'second' } },
         })
         expect(failedCreate.hooks).toEqual({ status: 'failed', failed: ['create.after', 'afterEnter'] })
 
         createAfterMode = 'throw'
         enterAfterFail = false
-        const throwCreate = await app.auth.api.createContact({
+        const throwCreate = await app.auth.api.createFeedback({
             body: { model: 'feedback', data: { message: 'third' } },
         })
         expect(throwCreate.hooks).toEqual({ status: 'failed', failed: ['create.after'] })
 
         // Thrown error in afterLeave during transition records the failing hook without failing the transition.
         leaveAfterFail = true
-        const failedTransition = await app.auth.api.transitionContact({
+        const failedTransition = await app.auth.api.transitionFeedback({
             body: { model: 'feedback', id: first.id, revision: 0, state: 'reviewed' },
         })
         expect(failedTransition.hooks).toEqual({ status: 'failed', failed: ['afterLeave'] })

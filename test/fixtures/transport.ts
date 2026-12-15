@@ -6,8 +6,8 @@ import { createAuthClient } from 'better-auth/client'
 import { getMigrations } from 'better-auth/db/migration'
 import * as z from 'zod'
 
-import { contactClient } from '../../packages/better-contact/src/client'
-import { contact } from '../../packages/better-contact/src/index'
+import { feedbackClient } from '../../packages/better-feedback/src/client'
+import { feedback } from '../../packages/better-feedback/src/index'
 
 /** Runs unchanged against source and the emitted, installed package. */
 export async function verifyTransport(database: NonNullable<BetterAuthOptions['database']>) {
@@ -20,7 +20,7 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
         secret: 'transport-test-secret-at-least-thirty-two-characters',
         logger: { disabled: true },
         plugins: [
-            contact({
+            feedback({
                 models: {
                     entry: {
                         idempotency: false,
@@ -73,7 +73,7 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
     let callbacks = 0
     const client = createAuthClient({
         baseURL: 'http://localhost:3000',
-        plugins: [contactClient<typeof auth>()],
+        plugins: [feedbackClient<typeof auth>()],
         fetchOptions: { customFetchImpl: (input, init) => auth.handler(new Request(input, init)) },
     })
     const data = {
@@ -87,12 +87,12 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
         score: '3',
         encoded: 'abcd',
     }
-    const direct = await auth.api.entryCreateContact({ body: { data } })
+    const direct = await auth.api.entryCreateFeedback({ body: { data } })
     assert(direct.record)
     assert.equal(direct.record.text, iso)
     assert(direct.record?.happenedAt instanceof Date)
     for (const created of [
-        await client.contact.entry.create({
+        await client.feedback.entry.create({
             data,
             fetchOptions: {
                 onSuccess: ({ data: result }) => {
@@ -102,7 +102,7 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
                 },
             },
         }),
-        await client.contact.create({ model: 'entry', data }),
+        await client.feedback.create({ model: 'entry', data }),
     ]) {
         assert.equal(created.error, null)
         const record = created.data?.record
@@ -119,15 +119,15 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
         assert.equal(record.encoded, '4')
         assert(!('hidden' in record))
         for (const read of [
-            await client.contact.entry.read({ id: record.id }),
-            await client.contact.read({ model: 'entry', id: record.id }),
+            await client.feedback.entry.read({ id: record.id }),
+            await client.feedback.read({ model: 'entry', id: record.id }),
         ]) {
             assert.equal(read.data?.record.text, iso)
             assert.deepEqual(read.data?.record.payload, data.payload)
             assert(read.data?.record.happenedAt instanceof Date)
         }
     }
-    for (const listed of [await client.contact.entry.list({}), await client.contact.list({ model: 'entry' })]) {
+    for (const listed of [await client.feedback.entry.list({}), await client.feedback.list({ model: 'entry' })]) {
         assert.equal(listed.error, null)
         assert.equal(listed.data?.hasMore, false)
         assert.equal(listed.data?.records.length, 3)

@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import {
     allowAllScope,
     composeGuards,
-    contactPolicy,
+    feedbackPolicy,
     defineStates,
     hmacAnonymousScope,
     mergeModelDefaults,
@@ -14,11 +14,11 @@ import {
     turnstileGuard,
     userInquiry,
     userReference,
-} from '../../packages/better-contact/src/index'
-import type { ContactAccessContext, ContactSession } from '../../packages/better-contact/src/index'
-import type { StoredRecord } from '../../packages/better-contact/src/types'
+} from '../../packages/better-feedback/src/index'
+import type { FeedbackAccessContext, FeedbackSession } from '../../packages/better-feedback/src/index'
+import type { StoredRecord } from '../../packages/better-feedback/src/types'
 
-function makeSession(id: string, extra: Record<string, unknown> = {}): NonNullable<ContactSession> {
+function makeSession(id: string, extra: Record<string, unknown> = {}): NonNullable<FeedbackSession> {
     return {
         user: {
             id,
@@ -52,7 +52,7 @@ function makeRecord(overrides: Partial<StoredRecord> = {}): StoredRecord {
     }
 }
 
-function makeCtx(overrides: Partial<ContactAccessContext> = {}): ContactAccessContext {
+function makeCtx(overrides: Partial<FeedbackAccessContext> = {}): FeedbackAccessContext {
     return {
         model: 'ticket',
         operation: 'read',
@@ -74,11 +74,11 @@ it('validates defineStates, userReference, allowAllScope, and scopeIn', () => {
     expect(() => defineStates([] as unknown as ['a'])).toThrow(/at least one/u)
     expect(() => defineStates(['open', 'open'])).toThrow(/Duplicate/u)
     expect(() => defineStates([''])).toThrow(/non-empty/u)
-    expect(() => defineStates(['__proto__', 'open'])).toThrow(/Unsafe contact state/u)
-    expect(() => defineStates(['constructor'])).toThrow(/Unsafe contact state/u)
-    expect(() => defineStates(['prototype'])).toThrow(/Unsafe contact state/u)
-    expect(() => defineStates(['123'])).toThrow(/Unsafe contact state/u)
-    expect(() => defineStates(['state'])).toThrow(/Unsafe contact state/u)
+    expect(() => defineStates(['__proto__', 'open'])).toThrow(/Unsafe feedback state/u)
+    expect(() => defineStates(['constructor'])).toThrow(/Unsafe feedback state/u)
+    expect(() => defineStates(['prototype'])).toThrow(/Unsafe feedback state/u)
+    expect(() => defineStates(['123'])).toThrow(/Unsafe feedback state/u)
+    expect(() => defineStates(['state'])).toThrow(/Unsafe feedback state/u)
     expect(Object.prototype).not.toHaveProperty('default')
 
     expect(userReference()).toEqual({
@@ -102,65 +102,65 @@ it('validates defineStates, userReference, allowAllScope, and scopeIn', () => {
     })
 })
 
-it('evaluates contactPolicy helpers, role parsing, transitionMap safety, and async short-circuit combinators', async () => {
-    expect(contactPolicy.anyone()(makeCtx({ session: null }))).toBe(true)
-    expect(contactPolicy.authenticated()(makeCtx({ session: null }))).toBe(false)
-    expect(contactPolicy.authenticated()(makeCtx())).toBe(true)
+it('evaluates feedbackPolicy helpers, role parsing, transitionMap safety, and async short-circuit combinators', async () => {
+    expect(feedbackPolicy.anyone()(makeCtx({ session: null }))).toBe(true)
+    expect(feedbackPolicy.authenticated()(makeCtx({ session: null }))).toBe(false)
+    expect(feedbackPolicy.authenticated()(makeCtx())).toBe(true)
 
-    const isOwner = contactPolicy.owner()
+    const isOwner = feedbackPolicy.owner()
     expect(isOwner(makeCtx({ session: null }))).toBe(false)
     expect(isOwner(makeCtx({ record: null }))).toBe(false)
     expect(isOwner(makeCtx({ record: makeRecord({ userId: null }) }))).toBe(false)
     expect(isOwner(makeCtx({ session: makeSession('other') }))).toBe(false)
     expect(isOwner(makeCtx())).toBe(true)
-    expect(contactPolicy.owner('toString')(makeCtx())).toBe(false)
+    expect(feedbackPolicy.owner('toString')(makeCtx())).toBe(false)
 
-    expect(contactPolicy.ownList()(makeCtx({ session: null }))).toBe(false)
-    expect(contactPolicy.ownList()(makeCtx({ session: makeSession('') }))).toBe(false)
-    expect(contactPolicy.ownList()(makeCtx())).toEqual({ where: [{ field: 'userId', value: 'user_1' }] })
+    expect(feedbackPolicy.ownList()(makeCtx({ session: null }))).toBe(false)
+    expect(feedbackPolicy.ownList()(makeCtx({ session: makeSession('') }))).toBe(false)
+    expect(feedbackPolicy.ownList()(makeCtx())).toEqual({ where: [{ field: 'userId', value: 'user_1' }] })
 
-    const staffRole = contactPolicy.role(['moderator', 'admin'])
-    const staffCommaRole = contactPolicy.role(['moderator', 'admin'], { commaSeparated: true })
+    const staffRole = feedbackPolicy.role(['moderator', 'admin'])
+    const staffCommaRole = feedbackPolicy.role(['moderator', 'admin'], { commaSeparated: true })
     expect(staffRole(makeCtx({ session: null }))).toBe(false)
     expect(staffRole(makeCtx({ session: makeSession('u1', { role: 'user' }) }))).toBe(false)
     expect(staffRole(makeCtx({ session: makeSession('u1', { role: 'user, moderator' }) }))).toBe(false)
     expect(staffCommaRole(makeCtx({ session: makeSession('u1', { role: 'user, moderator' }) }))).toBe(true)
     expect(staffRole(makeCtx({ session: makeSession('u1', { role: ['admin'] }) }))).toBe(true)
     expect(
-        contactPolicy.role('moderator', { roleField: 'roles' })(
+        feedbackPolicy.role('moderator', { roleField: 'roles' })(
             makeCtx({ session: makeSession('u1', { roles: 'user, moderator' }) }),
         ),
     ).toBe(false)
     expect(
-        contactPolicy.role('moderator', { roleField: 'roles', commaSeparated: true })(
+        feedbackPolicy.role('moderator', { roleField: 'roles', commaSeparated: true })(
             makeCtx({ session: makeSession('u1', { roles: 'user, moderator' }) }),
         ),
     ).toBe(true)
-    expect(() => contactPolicy.role([])).toThrow(/at least one role/u)
-    expect(() => contactPolicy.role('admin', { roleField: '   ' })).toThrow(/role field/u)
-    expect(() => contactPolicy.roleList('admin', { roleField: '   ' })).toThrow(/role field/u)
-    expect(() => contactPolicy.staffOrOwnList('admin', { roleField: '   ' })).toThrow(/role field/u)
+    expect(() => feedbackPolicy.role([])).toThrow(/at least one role/u)
+    expect(() => feedbackPolicy.role('admin', { roleField: '   ' })).toThrow(/role field/u)
+    expect(() => feedbackPolicy.roleList('admin', { roleField: '   ' })).toThrow(/role field/u)
+    expect(() => feedbackPolicy.staffOrOwnList('admin', { roleField: '   ' })).toThrow(/role field/u)
 
-    expect(contactPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'user, admin' }) }))).toBe(
+    expect(feedbackPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'user, admin' }) }))).toBe(
         false,
     )
     expect(
-        contactPolicy.roleList('admin', { commaSeparated: true })(
+        feedbackPolicy.roleList('admin', { commaSeparated: true })(
             makeCtx({ session: makeSession('u1', { role: 'user, admin' }) }),
         ),
     ).toBe(allowAllScope)
-    expect(contactPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'admin' }) }))).toBe(
+    expect(feedbackPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'admin' }) }))).toBe(
         allowAllScope,
     )
 
-    const staffOrOwn = contactPolicy.staffOrOwnList(['support'])
+    const staffOrOwn = feedbackPolicy.staffOrOwnList(['support'])
     expect(staffOrOwn(makeCtx({ session: null }))).toBe(false)
     expect(staffOrOwn(makeCtx({ session: makeSession('', { role: 'user' }) }))).toBe(false)
     expect(staffOrOwn(makeCtx({ session: makeSession('u1', { role: 'user, support' }) }))).toEqual({
         where: [{ field: 'userId', value: 'u1' }],
     })
     expect(
-        contactPolicy.staffOrOwnList(['support'], { commaSeparated: true })(
+        feedbackPolicy.staffOrOwnList(['support'], { commaSeparated: true })(
             makeCtx({ session: makeSession('u1', { role: 'user, support' }) }),
         ),
     ).toBe(allowAllScope)
@@ -169,12 +169,12 @@ it('evaluates contactPolicy helpers, role parsing, transitionMap safety, and asy
         where: [{ field: 'userId', value: 'u1' }],
     })
 
-    const inOpen = contactPolicy.whenState(['open', 'reopened'])
+    const inOpen = feedbackPolicy.whenState(['open', 'reopened'])
     expect(inOpen(makeCtx({ record: null }))).toBe(false)
     expect(inOpen(makeCtx({ record: makeRecord({ state: 'open' }) }))).toBe(true)
     expect(inOpen(makeCtx({ record: makeRecord({ state: 'closed' }) }))).toBe(false)
 
-    const transitions = contactPolicy.transitionMap({ open: ['in_progress'], in_progress: ['closed'] })
+    const transitions = feedbackPolicy.transitionMap({ open: ['in_progress'], in_progress: ['closed'] })
     expect(
         transitions(
             makeCtx({ operation: 'transition', record: makeRecord({ state: 'open' }), targetState: 'in_progress' }),
@@ -197,28 +197,32 @@ it('evaluates contactPolicy helpers, role parsing, transitionMap safety, and asy
         ),
     ).toBe(false)
 
-    const noopTransitions = contactPolicy.transitionMap({ open: ['in_progress'] }, { allowNoop: true })
+    const noopTransitions = feedbackPolicy.transitionMap({ open: ['in_progress'] }, { allowNoop: true })
     expect(
         noopTransitions(
             makeCtx({ operation: 'transition', record: makeRecord({ state: 'open' }), targetState: 'open' }),
         ),
     ).toBe(true)
 
-    expect(() => (contactPolicy.all as (...args: unknown[]) => unknown)()).toThrow(/at least one policy function/u)
-    expect(() => (contactPolicy.any as (...args: unknown[]) => unknown)()).toThrow(/at least one policy function/u)
-    expect(() => (contactPolicy.all as (...args: unknown[]) => unknown)('bad')).toThrow(/at least one policy function/u)
-    expect(() => (contactPolicy.any as (...args: unknown[]) => unknown)('bad')).toThrow(/at least one policy function/u)
+    expect(() => (feedbackPolicy.all as (...args: unknown[]) => unknown)()).toThrow(/at least one policy function/u)
+    expect(() => (feedbackPolicy.any as (...args: unknown[]) => unknown)()).toThrow(/at least one policy function/u)
+    expect(() => (feedbackPolicy.all as (...args: unknown[]) => unknown)('bad')).toThrow(
+        /at least one policy function/u,
+    )
+    expect(() => (feedbackPolicy.any as (...args: unknown[]) => unknown)('bad')).toThrow(
+        /at least one policy function/u,
+    )
 
     const secondAll = vi.fn<() => boolean>(() => true)
-    expect(await contactPolicy.all(() => false, secondAll)(makeCtx())).toBe(false)
+    expect(await feedbackPolicy.all(() => false, secondAll)(makeCtx())).toBe(false)
     expect(secondAll).not.toHaveBeenCalled()
-    expect(await contactPolicy.all(async () => true, secondAll)(makeCtx())).toBe(true)
+    expect(await feedbackPolicy.all(async () => true, secondAll)(makeCtx())).toBe(true)
     expect(secondAll).toHaveBeenCalledTimes(1)
 
     const secondAny = vi.fn<() => boolean>(() => false)
-    expect(await contactPolicy.any(() => true, secondAny)(makeCtx())).toBe(true)
+    expect(await feedbackPolicy.any(() => true, secondAny)(makeCtx())).toBe(true)
     expect(secondAny).not.toHaveBeenCalled()
-    expect(await contactPolicy.any(async () => false, secondAny)(makeCtx())).toBe(false)
+    expect(await feedbackPolicy.any(async () => false, secondAny)(makeCtx())).toBe(false)
     expect(secondAny).toHaveBeenCalledTimes(1)
 })
 
@@ -308,7 +312,7 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
     // Missing or oversized token fails closed without calling fetch.
     await expect(guard(makeCtx({ operation: 'create', session: null }))).rejects.toMatchObject({
         statusCode: 403,
-        body: { code: 'CONTACT_TURNSTILE' },
+        body: { code: 'FEEDBACK_TURNSTILE' },
     })
     await expect(
         guard(
@@ -320,7 +324,7 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
         ),
     ).rejects.toMatchObject({
         statusCode: 403,
-        body: { code: 'CONTACT_TURNSTILE' },
+        body: { code: 'FEEDBACK_TURNSTILE' },
     })
     expect(fetchMock).not.toHaveBeenCalled()
 
@@ -328,12 +332,12 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
     fetchMock.mockResolvedValueOnce(new Response('bad', { status: 502 }))
     await expect(
         guard(makeCtx({ operation: 'create', session: null, headers: new Headers({ 'x-turnstile-token': 'tok' }) })),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_TURNSTILE' } })
 
     fetchMock.mockResolvedValueOnce(Response.json({ success: false }))
     await expect(
         guard(makeCtx({ operation: 'create', session: null, headers: new Headers({ 'x-turnstile-token': 'tok' }) })),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_TURNSTILE' } })
 
     // Timeout / abort fails closed.
     fetchMock.mockImplementationOnce(
@@ -344,7 +348,7 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
     )
     await expect(
         guard(makeCtx({ operation: 'create', session: null, headers: new Headers({ 'x-turnstile-token': 'tok' }) })),
-    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'FEEDBACK_TURNSTILE' } })
 
     // Success resolves and forwards remoteip when ipHeader is present.
     fetchMock.mockResolvedValueOnce(Response.json({ success: true }))
@@ -427,12 +431,12 @@ it('validates publicForm, userInquiry, and ticketWorkflow preset options', () =>
     const mergedPresets = mergeModelDefaults(
         {
             access: {
-                create: contactPolicy.anyone(),
-                read: contactPolicy.anyone(),
+                create: feedbackPolicy.anyone(),
+                read: feedbackPolicy.anyone(),
                 list: () => allowAllScope,
-                update: contactPolicy.anyone(),
-                transition: contactPolicy.anyone(),
-                delete: contactPolicy.anyone(),
+                update: feedbackPolicy.anyone(),
+                transition: feedbackPolicy.anyone(),
+                delete: feedbackPolicy.anyone(),
             },
         },
         {

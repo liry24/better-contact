@@ -1,9 +1,9 @@
 import { expect, it } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contact, mergeModelDefaults } from '../../packages/better-contact/src/index'
-import type { ContactModel, ContactModelDefaults } from '../../packages/better-contact/src/index'
-import { buildSchema, normalizeFieldValue, prepare, present } from '../../packages/better-contact/src/schema'
+import { feedback, mergeModelDefaults } from '../../packages/better-feedback/src/index'
+import type { FeedbackModel, FeedbackModelDefaults } from '../../packages/better-feedback/src/index'
+import { buildSchema, normalizeFieldValue, prepare, present } from '../../packages/better-feedback/src/schema'
 
 const valid = { states: { received: { default: true } }, fields: { message: { type: 'string' as const } } }
 it.each(Object.getOwnPropertyNames(Object.prototype))('rejects prototype member %s as a field or column', (name) => {
@@ -12,7 +12,7 @@ it.each(Object.getOwnPropertyNames(Object.prototype))('rejects prototype member 
             { [key]: { type: 'string' as const, required: false } },
             { optional: { type: 'string' as const, required: false, fieldName: key } },
         ])
-            expect(() => contact({ models: { feedback: { ...valid, fields } } })).toThrow(/contact field/u)
+            expect(() => feedback({ models: { feedback: { ...valid, fields } } })).toThrow(/feedback field/u)
     }
 })
 
@@ -48,11 +48,11 @@ it('rejects unsafe names, ambiguous defaults, reserved fields and unsupported ma
         },
         { feedback: { ...valid, fields: JSON.parse('{"__proto__":{"type":"string"}}') } },
     ])
-        expect(() => contact({ models } as any)).toThrow(/Contact|contact/u)
+        expect(() => feedback({ models } as any)).toThrow(/Feedback|feedback/u)
 })
 
 it('emits native model schemas with validators, resolve fields and limits intact', () => {
-    const plugin = contact({
+    const plugin = feedback({
         limits: { createsPerMinute: false },
         models: {
             feedback: {
@@ -66,24 +66,28 @@ it('emits native model schemas with validators, resolve fields and limits intact
             rating: { ...valid, fields: { score: { type: 'number' } } },
         },
     })
-    expect(plugin.id).toBe('contact')
+    expect(plugin.id).toBe('feedback')
     expect('version' in plugin).toBe(false)
-    expect(Object.keys(plugin.schema)).toEqual(['contact_feedback', 'contact_rating'])
-    expect(plugin.schema.contact_rating?.fields.score).toEqual({ type: 'number' })
-    expect(plugin.schema.contact_feedback?.fields).not.toHaveProperty('data')
-    expect(plugin.schema.contact_feedback?.fields.submissionToken).toMatchObject({
+    expect(Object.keys(plugin.schema)).toEqual(['feedback_feedback', 'feedback_rating'])
+    expect(plugin.schema.feedback_rating?.fields.score).toEqual({ type: 'number' })
+    expect(plugin.schema.feedback_feedback?.fields).not.toHaveProperty('data')
+    expect(plugin.schema.feedback_feedback?.fields.submissionToken).toMatchObject({
         unique: true,
         input: false,
         returned: false,
     })
-    const disabled = contact({ models: { feedback: { ...valid, idempotency: false } } })
-    expect(disabled.schema.contact_feedback?.fields).not.toHaveProperty('submissionToken')
-    expect(disabled.schema.contact_feedback?.fields).not.toHaveProperty('submissionFingerprint')
-    expect(() => contact({ models: { feedback: valid }, limits: { maxBulk: 101 } })).toThrow(/Contact|contact/u)
-    expect(() => contact({ models: { feedback: valid }, limits: { createsPerMinute: 0 } })).toThrow(/Contact|contact/u)
-    expect(() => contact({ models: { feedback: valid }, limits: { createsPerMinute: -1 } })).toThrow(/Contact|contact/u)
-    expect(() => contact({ models: { feedback: valid }, limits: { createsPerMinute: 1.5 } })).toThrow(
-        /Contact|contact/u,
+    const disabled = feedback({ models: { feedback: { ...valid, idempotency: false } } })
+    expect(disabled.schema.feedback_feedback?.fields).not.toHaveProperty('submissionToken')
+    expect(disabled.schema.feedback_feedback?.fields).not.toHaveProperty('submissionFingerprint')
+    expect(() => feedback({ models: { feedback: valid }, limits: { maxBulk: 101 } })).toThrow(/Feedback|feedback/u)
+    expect(() => feedback({ models: { feedback: valid }, limits: { createsPerMinute: 0 } })).toThrow(
+        /Feedback|feedback/u,
+    )
+    expect(() => feedback({ models: { feedback: valid }, limits: { createsPerMinute: -1 } })).toThrow(
+        /Feedback|feedback/u,
+    )
+    expect(() => feedback({ models: { feedback: valid }, limits: { createsPerMinute: 1.5 } })).toThrow(
+        /Feedback|feedback/u,
     )
 })
 
@@ -108,12 +112,12 @@ it('rejects client namespace collisions at startup and keeps canonical names bij
         'a_1',
         'a_b_c',
     ]) {
-        expect(() => contact({ models: { [name]: valid } })).toThrow(/contact model/u)
+        expect(() => feedback({ models: { [name]: valid } })).toThrow(/feedback model/u)
     }
-    expect(() => contact({ models: { a_b: valid, a__b: valid } })).toThrow(/contact model/u)
-    const plugin = contact({ models: { abuse_report: valid } })
-    expect(plugin.endpoints.abuseReportCreateContact.path).toBe('/contact/abuse-report/create')
-    expect(plugin.endpoints.createContact.path).toBe('/contact/create')
+    expect(() => feedback({ models: { a_b: valid, a__b: valid } })).toThrow(/feedback model/u)
+    const plugin = feedback({ models: { abuse_report: valid } })
+    expect(plugin.endpoints.abuseReportCreateFeedback.path).toBe('/feedback/abuse-report/create')
+    expect(plugin.endpoints.createFeedback.path).toBe('/feedback/create')
 })
 
 const defaultCreateBefore = () => {}
@@ -123,7 +127,7 @@ const defaultAccessCreate = () => true
 const overrideAccessCreate = () => false
 
 it('merges defaults cleanly without mutating caller defaults or models and rejects invalid defaults', () => {
-    const defaults: ContactModelDefaults = {
+    const defaults: FeedbackModelDefaults = {
         idempotency: false,
         states: {
             received: { default: true },
@@ -169,7 +173,7 @@ it('merges defaults cleanly without mutating caller defaults or models and rejec
         fields: { message: { type: 'string' as const } },
         idempotency: overrideIdempotency,
         schema: {
-            modelName: 'custom_contact_table',
+            modelName: 'custom_feedback_table',
             fields: {
                 createdAt: { fieldName: 'created_ts' },
             },
@@ -201,7 +205,7 @@ it('merges defaults cleanly without mutating caller defaults or models and rejec
     expect(merged.overridden?.states).toBe(overrideStates)
     expect(merged.overridden?.idempotency).toBe(overrideIdempotency)
     expect(merged.overridden?.schema).toEqual({
-        modelName: 'custom_contact_table',
+        modelName: 'custom_feedback_table',
         fields: {
             userId: { fieldName: 'reporter_id', references: { model: 'member', field: 'id' } },
             createdAt: { fieldName: 'created_ts' },
@@ -240,35 +244,37 @@ it('merges defaults cleanly without mutating caller defaults or models and rejec
 
     expect(() =>
         mergeModelDefaults(
-            { schema: { modelName: 'forbidden' } as unknown as NonNullable<ContactModelDefaults['schema']> },
+            { schema: { modelName: 'forbidden' } as unknown as NonNullable<FeedbackModelDefaults['schema']> },
             { feedback: valid },
         ),
     ).toThrow(/defaults\.schema cannot specify modelName/u)
-    expect(() => mergeModelDefaults('bad' as unknown as ContactModelDefaults, { feedback: valid })).toThrow(/defaults/u)
+    expect(() => mergeModelDefaults('bad' as unknown as FeedbackModelDefaults, { feedback: valid })).toThrow(
+        /defaults/u,
+    )
     expect(() =>
         mergeModelDefaults(
-            { states: 'bad' as unknown as NonNullable<ContactModelDefaults['states']> },
+            { states: 'bad' as unknown as NonNullable<FeedbackModelDefaults['states']> },
             { feedback: valid },
         ),
     ).toThrow(/defaults\.states/u)
     expect(() =>
-        mergeModelDefaults({ list: [] as unknown as NonNullable<ContactModelDefaults['list']> }, { feedback: valid }),
+        mergeModelDefaults({ list: [] as unknown as NonNullable<FeedbackModelDefaults['list']> }, { feedback: valid }),
     ).toThrow(/defaults\.list/u)
     expect(() =>
         mergeModelDefaults(
-            { access: 'bad' as unknown as NonNullable<ContactModelDefaults['access']> },
+            { access: 'bad' as unknown as NonNullable<FeedbackModelDefaults['access']> },
             { feedback: valid },
         ),
     ).toThrow(/defaults\.access/u)
     expect(() =>
         mergeModelDefaults(
-            { hooks: 'bad' as unknown as NonNullable<ContactModelDefaults['hooks']> },
+            { hooks: 'bad' as unknown as NonNullable<FeedbackModelDefaults['hooks']> },
             { feedback: valid },
         ),
     ).toThrow(/defaults\.hooks/u)
     expect(() =>
         mergeModelDefaults(
-            { schema: 'bad' as unknown as NonNullable<ContactModelDefaults['schema']> },
+            { schema: 'bad' as unknown as NonNullable<FeedbackModelDefaults['schema']> },
             { feedback: valid },
         ),
     ).toThrow(/defaults\.schema/u)
@@ -292,18 +298,18 @@ it('validates states presence and StandardSchema model validate configuration in
     ]
     for (const bad of badValidators) {
         expect(() =>
-            contact({
+            feedback({
                 models: {
                     feedback: {
                         ...valid,
-                        validate: bad as NonNullable<ContactModel['validate']>,
+                        validate: bad as NonNullable<FeedbackModel['validate']>,
                     },
                 },
             }),
         ).toThrow(/validate configuration/u)
     }
 
-    const customStandardSchema: NonNullable<ContactModel['validate']> = {
+    const customStandardSchema: NonNullable<FeedbackModel['validate']> = {
         '~standard': {
             version: 1,
             vendor: 'custom',
@@ -311,7 +317,7 @@ it('validates states presence and StandardSchema model validate configuration in
         },
     }
     expect(() =>
-        contact({
+        feedback({
             models: {
                 zod_checked: { ...valid, validate: z.object({ message: z.string() }) },
                 custom_checked: { ...valid, validate: customStandardSchema },
@@ -388,5 +394,5 @@ it('normalizes JSON undefined properties and rejects unsafe or oversized JSON st
                 label: 'bad',
             },
         ),
-    ).rejects.toMatchObject({ statusCode: 500, body: { code: 'CONTACT_OUTPUT' } })
+    ).rejects.toMatchObject({ statusCode: 500, body: { code: 'FEEDBACK_OUTPUT' } })
 })

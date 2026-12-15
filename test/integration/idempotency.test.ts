@@ -6,8 +6,8 @@ import { APIError } from 'better-auth'
 import { expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contact, turnstileGuard } from '../../packages/better-contact/src/index'
-import type { ContactJsonValue } from '../../packages/better-contact/src/index'
+import { feedback, turnstileGuard } from '../../packages/better-feedback/src/index'
+import type { FeedbackJsonValue } from '../../packages/better-feedback/src/index'
 import { setup } from '../utils'
 
 const key = (): string => crypto.randomUUID()
@@ -43,20 +43,20 @@ it('applies the create limit before submission lookup while preserving replays w
     })
     try {
         const body = { model: 'report' as const, data: { text: 'saved' }, idempotencyKey: key() }
-        const saved = await app.auth.api.createContact({ body })
-        expect(await app.auth.api.createContact({ body })).toEqual({
+        const saved = await app.auth.api.createFeedback({ body })
+        expect(await app.auth.api.createFeedback({ body })).toEqual({
             model: 'report',
             id: saved.id,
             accepted: true,
             replayed: true,
         })
         const lookup = vi.spyOn((await app.auth.$context).adapter, 'findOne')
-        await expect(app.auth.api.createContact({ body })).rejects.toMatchObject({
-            body: { code: 'CONTACT_RATE_LIMIT' },
+        await expect(app.auth.api.createFeedback({ body })).rejects.toMatchObject({
+            body: { code: 'FEEDBACK_RATE_LIMIT' },
         })
         expect(lookup).not.toHaveBeenCalled()
         expect(after).toHaveBeenCalledTimes(1)
-        expect(app.database.prepare('SELECT count(*) AS total FROM contact_report').get()?.total).toBe(1)
+        expect(app.database.prepare('SELECT count(*) AS total FROM feedback_report').get()?.total).toBe(1)
     } finally {
         app.close()
     }
@@ -87,18 +87,18 @@ it('protects by default without reserving rejected submissions or repeating hook
     try {
         const user = await app.user(),
             body = { model: 'report' as const, data: { text: 'accepted' }, idempotencyKey: key() }
-        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+        await expect(app.auth.api.createFeedback({ headers: user.headers, body })).rejects.toMatchObject({
             statusCode: 500,
-            body: { code: 'CONTACT_HOOK_FAILED' },
+            body: { code: 'FEEDBACK_HOOK_FAILED' },
         })
-        expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(0)
+        expect(app.database.prepare('SELECT count(*) AS n FROM feedback_report').get()?.n).toBe(0)
         expect(
-            app.database.prepare("SELECT name FROM sqlite_master WHERE name='contact__receipt'").get(),
+            app.database.prepare("SELECT name FROM sqlite_master WHERE name='feedback__receipt'").get(),
         ).toBeUndefined()
         reject = false
-        const first = await app.auth.api.createContact({ headers: user.headers, body })
+        const first = await app.auth.api.createFeedback({ headers: user.headers, body })
         expect(first).toMatchObject({ accepted: true, record: null, output: 'failed', replayed: false })
-        expect(await app.auth.api.createContact({ headers: user.headers, body })).toEqual({
+        expect(await app.auth.api.createFeedback({ headers: user.headers, body })).toEqual({
             model: 'report',
             id: first.id,
             accepted: true,
@@ -143,11 +143,11 @@ it('replays identity only, rechecks policies and never regenerates defaults or r
     try {
         const user = await app.user(),
             body = { model: 'report' as const, data: { text: ' hello ', encoded: 'once' }, idempotencyKey: key() }
-        const first = await app.auth.api.createContact({ headers: user.headers, body })
+        const first = await app.auth.api.createFeedback({ headers: user.headers, body })
         if (first.replayed) throw new Error('Expected new submission')
         expect(first.record).not.toHaveProperty('submissionToken')
         expect(first.record).not.toHaveProperty('submissionFingerprint')
-        await app.auth.api.maintainContact({
+        await app.auth.api.maintainFeedback({
             body: {
                 operation: 'update',
                 model: 'report',
@@ -157,7 +157,7 @@ it('replays identity only, rechecks policies and never regenerates defaults or r
             },
         })
         expect(
-            await app.auth.api.createContact({
+            await app.auth.api.createFeedback({
                 headers: user.headers,
                 body: { ...body, data: { encoded: 'once', text: 'hello' } },
             }),
@@ -198,17 +198,17 @@ it('binds keys to model and server-resolved actor, requiring a verified anonymou
         const user = await app.user(),
             other = await app.user(),
             body = { model: 'report' as const, data: { text: 'same' }, idempotencyKey: key() }
-        const first = await app.auth.api.createContact({ headers: user.headers, body }),
-            second = await app.auth.api.createContact({ headers: other.headers, body }),
-            another = await app.auth.api.createContact({ headers: user.headers, body: { ...body, model: 'other' } })
+        const first = await app.auth.api.createFeedback({ headers: user.headers, body }),
+            second = await app.auth.api.createFeedback({ headers: other.headers, body }),
+            another = await app.auth.api.createFeedback({ headers: user.headers, body: { ...body, model: 'other' } })
         expect(new Set([first.id, second.id, another.id]).size).toBe(3)
         expect((await app.request('create', body)).status).toBe(403)
         const a = new Headers({ 'x-test-proof': proofA }),
             b = new Headers({ 'x-test-proof': proofB }),
             anonymousBody = { ...body, model: 'feedback' as const }
-        const anonymous = await app.auth.api.createContact({ headers: a, body: anonymousBody })
-        expect((await app.auth.api.createContact({ headers: a, body: anonymousBody })).id).toBe(anonymous.id)
-        expect((await app.auth.api.createContact({ headers: b, body: anonymousBody })).id).not.toBe(anonymous.id)
+        const anonymous = await app.auth.api.createFeedback({ headers: a, body: anonymousBody })
+        expect((await app.auth.api.createFeedback({ headers: a, body: anonymousBody })).id).toBe(anonymous.id)
+        expect((await app.auth.api.createFeedback({ headers: b, body: anonymousBody })).id).not.toBe(anonymous.id)
         for (const bad of [
             { ...body, scope: user.id },
             { ...body, userId: user.id },
@@ -245,27 +245,27 @@ it('uses one insert without transactions and recovers only positively verified l
             body = { model: 'report' as const, data: { text: 'atomic' }, idempotencyKey: key() }
         const transaction = vi.spyOn(adapter, 'transaction').mockRejectedValue(new Error('unavailable'))
         app.database.exec(
-            "CREATE TRIGGER fail_contact BEFORE INSERT ON contact_report BEGIN SELECT RAISE(ABORT,'insert failure'); END",
+            "CREATE TRIGGER fail_feedback BEFORE INSERT ON feedback_report BEGIN SELECT RAISE(ABORT,'insert failure'); END",
         )
-        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toThrow(/insert failure/u)
-        expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(0)
-        app.database.exec('DROP TRIGGER fail_contact')
+        await expect(app.auth.api.createFeedback({ headers: user.headers, body })).rejects.toThrow(/insert failure/u)
+        expect(app.database.prepare('SELECT count(*) AS n FROM feedback_report').get()?.n).toBe(0)
+        app.database.exec('DROP TRIGGER fail_feedback')
         const create = adapter.create.bind(adapter)
         const insert = vi.spyOn(adapter, 'create').mockImplementation(async (args) => {
             await create(args)
             throw new Error('ack lost')
         })
-        const accepted = await app.auth.api.createContact({ headers: user.headers, body })
+        const accepted = await app.auth.api.createFeedback({ headers: user.headers, body })
         expect(accepted).toEqual({ model: 'report', id: expect.any(String), accepted: true, replayed: true })
         insert.mockRestore()
-        expect((await app.auth.api.createContact({ headers: user.headers, body })).id).toBe(accepted.id)
+        expect((await app.auth.api.createFeedback({ headers: user.headers, body })).id).toBe(accepted.id)
         expect(hook).not.toHaveBeenCalled()
         expect(transaction).not.toHaveBeenCalled()
         const original = new Error('uncertain insert'),
             find = adapter.findOne.bind(adapter)
         let attempted = false
         const read = vi.spyOn(adapter, 'findOne').mockImplementation(async (args) => {
-            if (attempted && args.model === 'contact_report') throw new Error('lookup unavailable')
+            if (attempted && args.model === 'feedback_report') throw new Error('lookup unavailable')
             return find(args)
         })
         const failed = vi.spyOn(adapter, 'create').mockImplementation(async () => {
@@ -273,7 +273,7 @@ it('uses one insert without transactions and recovers only positively verified l
             throw original
         })
         await expect(
-            app.auth.api.createContact({ headers: user.headers, body: { ...body, idempotencyKey: key() } }),
+            app.auth.api.createFeedback({ headers: user.headers, body: { ...body, idempotencyKey: key() } }),
         ).rejects.toBe(original)
         failed.mockRestore()
         read.mockRestore()
@@ -302,14 +302,14 @@ it('does not treat unrelated uniqueness errors as success or repeat failed notif
     try {
         const user = await app.user(),
             body = { model: 'report' as const, data: { text: 'accepted' }, idempotencyKey: key() }
-        const accepted = await app.auth.api.createContact({ headers: user.headers, body })
+        const accepted = await app.auth.api.createFeedback({ headers: user.headers, body })
         if (accepted.replayed) throw new Error('Expected new submission')
         expect(accepted.hooks).toEqual({ status: 'failed', failed: ['create.after'] })
-        const replay = await app.auth.api.createContact({ headers: user.headers, body })
+        const replay = await app.auth.api.createFeedback({ headers: user.headers, body })
         expect(replay).not.toHaveProperty('hooks')
         expect(replay).not.toHaveProperty('record')
         await expect(
-            app.auth.api.createContact({ headers: user.headers, body: { ...body, idempotencyKey: key() } }),
+            app.auth.api.createFeedback({ headers: user.headers, body: { ...body, idempotencyKey: key() } }),
         ).rejects.toThrow(/UNIQUE constraint/iu)
         expect(hook).toHaveBeenCalledTimes(1)
     } finally {
@@ -317,7 +317,7 @@ it('does not treat unrelated uniqueness errors as success or repeat failed notif
     }
 })
 it('handles independent connection races and physical deletion ends protection', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'contact-race-')),
+    const directory = await mkdtemp(join(tmpdir(), 'feedback-race-')),
         hook = vi.fn<() => void>()
     let arrivals = 0,
         release!: () => void
@@ -349,18 +349,18 @@ it('handles independent connection races and physical deletion ends protection',
         const user = await first.user(),
             body = { model: 'report' as const, data: { text: 'race' }, idempotencyKey: key() }
         const raced = await Promise.allSettled([
-            first.auth.api.createContact({ headers: user.headers, body }),
-            second.auth.api.createContact({ headers: user.headers, body }),
+            first.auth.api.createFeedback({ headers: user.headers, body }),
+            second.auth.api.createFeedback({ headers: user.headers, body }),
         ])
         expect(raced.filter((result) => result.status === 'fulfilled').length).toBeGreaterThanOrEqual(1)
-        const accepted = await first.auth.api.createContact({ headers: user.headers, body })
-        expect((await second.auth.api.createContact({ headers: user.headers, body })).id).toBe(accepted.id)
+        const accepted = await first.auth.api.createFeedback({ headers: user.headers, body })
+        expect((await second.auth.api.createFeedback({ headers: user.headers, body })).id).toBe(accepted.id)
         expect(hook).toHaveBeenCalledTimes(1)
-        expect(first.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(1)
-        await first.auth.api.maintainContact({
+        expect(first.database.prepare('SELECT count(*) AS n FROM feedback_report').get()?.n).toBe(1)
+        await first.auth.api.maintainFeedback({
             body: { operation: 'delete', model: 'report', id: accepted.id, revision: 0 },
         })
-        const reused = await second.auth.api.createContact({ headers: user.headers, body })
+        const reused = await second.auth.api.createFeedback({ headers: user.headers, body })
         expect(reused.id).not.toBe(accepted.id)
         expect(reused.replayed).toBe(false)
         expect(hook).toHaveBeenCalledTimes(2)
@@ -372,18 +372,18 @@ it('handles independent connection races and physical deletion ends protection',
 }, 20_000)
 it('emits no protection columns or indexes when disabled and rejects unused keys', async () => {
     const definition = { ...base, idempotency: false as const }
-    expect(contact({ models: { feedback: definition } }).schema.contact_feedback?.fields).not.toHaveProperty(
+    expect(feedback({ models: { feedback: definition } }).schema.feedback_feedback?.fields).not.toHaveProperty(
         'submissionToken',
     )
     const app = await setup({ models: { feedback: definition } })
     try {
         const body = { model: 'feedback' as const, data: { text: 'same' } },
-            first = await app.auth.api.createContact({ body }),
-            second = await app.auth.api.createContact({ body })
+            first = await app.auth.api.createFeedback({ body }),
+            second = await app.auth.api.createFeedback({ body })
         expect(first.id).not.toBe(second.id)
         expect(
             JSON.stringify(
-                app.database.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='contact_feedback'").all(),
+                app.database.prepare("SELECT sql FROM sqlite_master WHERE tbl_name='feedback_feedback'").all(),
             ),
         ).not.toMatch(/submission|fingerprint|receipt/iu)
         expect((await app.request('create', { ...body, idempotencyKey: key() })).status).toBe(400)
@@ -415,19 +415,19 @@ it('uses versioned canonical content and fails closed on changed normalization',
                 data: { text: ' hello ', date: new Date('2026-01-01'), details: { a: 1, b: ['x', false] } },
                 idempotencyKey: key(),
             }
-        const first = await app.auth.api.createContact({ headers: user.headers, body }),
+        const first = await app.auth.api.createFeedback({ headers: user.headers, body }),
             reordered = { ...body, data: { ...body.data, details: { b: ['x', false], a: 1 } } }
-        expect((await app.auth.api.createContact({ headers: user.headers, body: reordered })).id).toBe(first.id)
+        expect((await app.auth.api.createFeedback({ headers: user.headers, body: reordered })).id).toBe(first.id)
         expect((await app.request('create', reordered, user.headers)).status).toBe(200)
-        const row = app.database.prepare('SELECT submissionToken,submissionFingerprint FROM contact_report').get()
+        const row = app.database.prepare('SELECT submissionToken,submissionFingerprint FROM feedback_report').get()
         expect(row?.submissionToken).toMatch(/^v1:[0-9a-f]{64}$/u)
         expect(row?.submissionFingerprint).toMatch(/^v1:[0-9a-f]{64}$/u)
         suffix = 'changed'
         expect((await app.request('create', body, user.headers)).status).toBe(409)
         suffix = ''
-        app.database.prepare('UPDATE contact_report SET submissionFingerprint=?').run('v0:unknown')
+        app.database.prepare('UPDATE feedback_report SET submissionFingerprint=?').run('v0:unknown')
         expect((await app.request('create', body, user.headers)).status).toBe(409)
-        expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(1)
+        expect(app.database.prepare('SELECT count(*) AS n FROM feedback_report').get()?.n).toBe(1)
     } finally {
         app.close()
     }
@@ -470,14 +470,14 @@ it('skips resolve on idempotency replay, excludes resolved values from fingerpri
     try {
         const user = await app.user()
         const body = { model: 'report' as const, data: { text: 'hello' }, idempotencyKey: key() }
-        const first = await app.auth.api.createContact({ headers: user.headers, body })
+        const first = await app.auth.api.createFeedback({ headers: user.headers, body })
         expect(first.replayed).toBe(false)
         if (first.replayed) throw new Error('Expected created record')
         expect(first.record).toMatchObject({ text: 'hello', resolvedTag: 'tag-1' })
         expect(resolvedValues).toEqual(['tag-1'])
 
         // Replay must NOT invoke resolve again, and must NOT conflict even though resolve would yield tag-2.
-        const replay = await app.auth.api.createContact({ headers: user.headers, body })
+        const replay = await app.auth.api.createFeedback({ headers: user.headers, body })
         expect(replay).toEqual({
             model: 'report',
             id: first.id,
@@ -486,17 +486,17 @@ it('skips resolve on idempotency replay, excludes resolved values from fingerpri
         })
         expect(resolvedValues).toEqual(['tag-1'])
 
-        // Non-APIError throw in idempotency.replay fails closed as CONTACT_NOT_FOUND (record-scoped policy).
+        // Non-APIError throw in idempotency.replay fails closed as FEEDBACK_NOT_FOUND (record-scoped policy).
         replayMode = 'throw'
-        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+        await expect(app.auth.api.createFeedback({ headers: user.headers, body })).rejects.toMatchObject({
             statusCode: 404,
-            body: { code: 'CONTACT_NOT_FOUND' },
+            body: { code: 'FEEDBACK_NOT_FOUND' },
         })
         expect(resolvedValues).toEqual(['tag-1'])
 
         // Explicit APIError in idempotency.replay is rethrown as-is.
         replayMode = 'api'
-        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+        await expect(app.auth.api.createFeedback({ headers: user.headers, body })).rejects.toMatchObject({
             statusCode: 403,
             body: { code: 'REPLAY_BLOCKED', message: 'No replay' },
         })
@@ -545,13 +545,13 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
             a: 1,
             b: undefined,
             nested: { x: true, y: undefined },
-        } as unknown as { [key: string]: ContactJsonValue }
+        } as unknown as { [key: string]: FeedbackJsonValue }
         const differentUndefPayload = {
             a: 1,
             c: undefined,
             nested: { x: true, z: undefined },
-        } as unknown as { [key: string]: ContactJsonValue }
-        const first = await app.auth.api.createContact({
+        } as unknown as { [key: string]: FeedbackJsonValue }
+        const first = await app.auth.api.createFeedback({
             headers: user.headers,
             body: {
                 model: 'report',
@@ -569,7 +569,7 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
         expect(validateCalls).toBe(1)
 
         // Omitting the undefined properties produces the exact same submissionFingerprint and replays.
-        const replayExact = await app.auth.api.createContact({
+        const replayExact = await app.auth.api.createFeedback({
             headers: user.headers,
             body: {
                 model: 'report',
@@ -587,7 +587,7 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
         })
 
         // Different undefined keys produce the same normalized payload and submissionFingerprint and also replay.
-        const replayDifferentUndef = await app.auth.api.createContact({
+        const replayDifferentUndef = await app.auth.api.createFeedback({
             headers: user.headers,
             body: {
                 model: 'report',
@@ -606,9 +606,9 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
         // Model-level validate must NOT re-run on replay.
         expect(validateCalls).toBe(1)
 
-        // Changing a concrete value still triggers 409 CONTACT_IDEMPOTENCY_CONFLICT.
+        // Changing a concrete value still triggers 409 FEEDBACK_IDEMPOTENCY_CONFLICT.
         await expect(
-            app.auth.api.createContact({
+            app.auth.api.createFeedback({
                 headers: user.headers,
                 body: {
                     model: 'report',
@@ -618,12 +618,12 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
                     idempotencyKey,
                 },
             }),
-        ).rejects.toMatchObject({ statusCode: 409, body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+        ).rejects.toMatchObject({ statusCode: 409, body: { code: 'FEEDBACK_IDEMPOTENCY_CONFLICT' } })
 
-        // Invalid resolved JSON containing [undefined] fails cleanly with CONTACT_FIELDS.
+        // Invalid resolved JSON containing [undefined] fails cleanly with FEEDBACK_FIELDS.
         returnInvalidResolvedJson = true
         await expect(
-            app.auth.api.createContact({
+            app.auth.api.createFeedback({
                 headers: user.headers,
                 body: {
                     model: 'report',
@@ -631,7 +631,7 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
                     idempotencyKey: key(),
                 },
             }),
-        ).rejects.toMatchObject({ statusCode: 400, body: { code: 'CONTACT_FIELDS' } })
+        ).rejects.toMatchObject({ statusCode: 400, body: { code: 'FEEDBACK_FIELDS' } })
     } finally {
         app.close()
     }
@@ -671,13 +671,13 @@ it('prevents idempotency key existence oracle on missing fields, mismatches, and
         const sharedNatHeaders = new Headers({ 'x-nat': 'shared-nat-1' })
         const authedNatHeaders = new Headers({ 'x-nat': 'shared-nat-1', 'x-turnstile-token': 'valid-token' })
 
-        const created = await app.auth.api.createContact({
+        const created = await app.auth.api.createFeedback({
             headers: authedNatHeaders,
             body: { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
         })
         expect(guardCount).toBe(1)
 
-        // 1. Empty payload fails validation identically (400 CONTACT_VALIDATION) for both existing and unknown keys.
+        // 1. Empty payload fails validation identically (400 FEEDBACK_VALIDATION) for both existing and unknown keys.
         const emptyExisting = await app.request(
             'create',
             { model: 'report', data: {}, idempotencyKey: existingKey },
@@ -692,7 +692,7 @@ it('prevents idempotency key existence oracle on missing fields, mismatches, and
         expect(emptyUnknown.status).toBe(400)
         expect(guardCount).toBe(1)
 
-        // 2. Dummy valid payload without Turnstile token runs guard and fails 403 CONTACT_TURNSTILE for both keys.
+        // 2. Dummy valid payload without Turnstile token runs guard and fails 403 FEEDBACK_TURNSTILE for both keys.
         const dummyExisting = await app.request(
             'create',
             { model: 'report', data: { message: 'probe' }, idempotencyKey: existingKey },
@@ -705,8 +705,8 @@ it('prevents idempotency key existence oracle on missing fields, mismatches, and
         )
         expect(dummyExisting.status).toBe(403)
         expect(dummyUnknown.status).toBe(403)
-        expect((await dummyExisting.json()).code).toBe('CONTACT_TURNSTILE')
-        expect((await dummyUnknown.json()).code).toBe('CONTACT_TURNSTILE')
+        expect((await dummyExisting.json()).code).toBe('FEEDBACK_TURNSTILE')
+        expect((await dummyUnknown.json()).code).toBe('FEEDBACK_TURNSTILE')
 
         // 3. Denied replay without Turnstile token also runs guard and fails 403 (not 404).
         allowReplay = false
@@ -716,7 +716,7 @@ it('prevents idempotency key existence oracle on missing fields, mismatches, and
             sharedNatHeaders,
         )
         expect(deniedNoToken.status).toBe(403)
-        expect((await deniedNoToken.json()).code).toBe('CONTACT_TURNSTILE')
+        expect((await deniedNoToken.json()).code).toBe('FEEDBACK_TURNSTILE')
 
         // With valid Turnstile token, denied replay returns 404 and mismatch returns 409.
         const deniedWithToken = await app.request(
@@ -736,7 +736,7 @@ it('prevents idempotency key existence oracle on missing fields, mismatches, and
 
         // 4. Legitimate exact replay still succeeds without Turnstile token.
         const countBeforeReplay = guardCount
-        const replayed = await app.auth.api.createContact({
+        const replayed = await app.auth.api.createFeedback({
             headers: sharedNatHeaders,
             body: { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
         })

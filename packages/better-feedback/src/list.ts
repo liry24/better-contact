@@ -3,7 +3,7 @@ import type { DBAdapter, Where } from '@better-auth/core/db/adapter'
 
 import { digest, pack, unpack } from './canonical'
 import { fail, filterOperators, object, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
-import type { ContactListQuery, ContactModel, StoredRecord } from './types'
+import type { FeedbackListQuery, FeedbackModel, StoredRecord } from './types'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -49,7 +49,7 @@ export function compareId(a: string, b: string, serial: boolean): number {
     return serial ? Number(a) - Number(b) : compareUtf8(a, b)
 }
 
-function scalar(definition: ContactModel, name: string): DBFieldAttribute {
+function scalar(definition: FeedbackModel, name: string): DBFieldAttribute {
     const fields = recordFields(definition.fields)
     const field = Object.hasOwn(fields, name) ? fields[name] : undefined
     if (
@@ -59,25 +59,25 @@ function scalar(definition: ContactModel, name: string): DBFieldAttribute {
         field.validator?.output ||
         !scalarTypes.has(String(field.type))
     )
-        fail('QUERY', 'Contact list queries require visible, untransformed scalar fields')
+        fail('QUERY', 'Feedback list queries require visible, untransformed scalar fields')
     return field
 }
-export function validateList(definition: ContactModel) {
+export function validateList(definition: FeedbackModel) {
     for (const kind of ['filters', 'orderBy', 'search'] as const) {
         const names = definition.list?.[kind] ?? []
         if (names.length > 20 || new Set(names).size !== names.length)
-            throw new Error('Invalid contact list field allowlist')
+            throw new Error('Invalid feedback list field allowlist')
         for (const name of names) {
             const field = scalar(definition, name)
             if (kind === 'orderBy' && (field.required === false || field.type === 'boolean'))
-                throw new Error('Contact ordering requires non-null string, number or date fields')
-            if (kind === 'search' && field.type !== 'string') throw new Error('Contact search requires string fields')
+                throw new Error('Feedback ordering requires non-null string, number or date fields')
+            if (kind === 'search' && field.type !== 'string') throw new Error('Feedback search requires string fields')
         }
     }
 }
 function queryValue(field: DBFieldAttribute, value: unknown): Where['value'] {
     const parsed = field.type === 'date' && typeof value === 'string' ? new Date(value) : value
-    if (!storageValue(field, parsed) || parsed === undefined) fail('QUERY', 'Invalid contact query value')
+    if (!storageValue(field, parsed) || parsed === undefined) fail('QUERY', 'Invalid feedback query value')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- scalar and storageValue restrict the native predicate type.
     return parsed as Where['value']
 }
@@ -111,22 +111,22 @@ function orderTies(
 }
 export async function listRecords(
     adapter: Pick<DBAdapter, 'findMany' | 'count'>,
-    definition: ContactModel,
+    definition: FeedbackModel,
     name: string,
-    query: ContactListQuery,
+    query: FeedbackListQuery,
     policyScope: Where[],
     maxPage: number,
     serial = false,
 ) {
     const limit = query.limit ?? Math.min(20, maxPage)
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPage) fail('LIMIT', 'Invalid contact page size')
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxPage) fail('LIMIT', 'Invalid feedback page size')
     const where = [...policyScope]
-    if ((query.filters?.length ?? 0) > 20) fail('QUERY', 'Too many contact filters')
+    if ((query.filters?.length ?? 0) > 20) fail('QUERY', 'Too many feedback filters')
     for (const term of query.filters ?? []) {
-        if (!definition.list?.filters?.includes(term.field)) fail('QUERY', 'Contact filter not enabled')
+        if (!definition.list?.filters?.includes(term.field)) fail('QUERY', 'Feedback filter not enabled')
         const field = scalar(definition, term.field)
         const operator = term.operator ?? 'eq'
-        if (!filterOperators.has(operator)) fail('QUERY', 'Unsupported contact filter')
+        if (!filterOperators.has(operator)) fail('QUERY', 'Unsupported feedback filter')
         const value =
             operator === 'in'
                 ? (() => {
@@ -136,7 +136,7 @@ export async function listRecords(
                           term.value.length > 100 ||
                           !['string', 'number'].includes(String(field.type))
                       )
-                          fail('QUERY', 'Invalid contact filter values')
+                          fail('QUERY', 'Invalid feedback filter values')
                       for (const item of term.value) queryValue(field, item)
                       return field.type === 'number'
                           ? term.value.map((item) => Number(item))
@@ -155,11 +155,11 @@ export async function listRecords(
             fail('QUERY', 'Search requires an enabled field and 1–200 characters without wildcard escapes')
         where.push({ field: query.search.field, operator: 'contains', value: query.search.term, connector: 'AND' })
     }
-    if (query.count && !definition.list?.count) fail('QUERY', 'Contact counts are not enabled')
+    if (query.count && !definition.list?.count) fail('QUERY', 'Feedback counts are not enabled')
     const sort = query.orderBy ?? { field: 'id', direction: 'asc' }
     if (sort.field !== 'id' && !definition.list?.orderBy?.includes(sort.field))
-        fail('QUERY', 'Contact ordering not enabled')
-    if (!['asc', 'desc'].includes(sort.direction)) fail('QUERY', 'Invalid contact sort direction')
+        fail('QUERY', 'Feedback ordering not enabled')
+    if (!['asc', 'desc'].includes(sort.direction)) fail('QUERY', 'Invalid feedback sort direction')
     const field = scalar(definition, sort.field)
     const binding = await digest([name, where, sort])
     let anchor: { value: Where['value']; id: string } | undefined
@@ -173,10 +173,10 @@ export async function listRecords(
                 !parsed.id.length ||
                 parsed.id.length > 128
             )
-                fail('CURSOR', 'Cursor does not match this contact query')
+                fail('CURSOR', 'Cursor does not match this feedback query')
             anchor = { value: queryValue(field, parsed.value), id: parsed.id }
         } catch {
-            fail('CURSOR', 'Invalid or mismatched contact cursor')
+            fail('CURSOR', 'Invalid or mismatched feedback cursor')
         }
     }
     const model = tableName(name)

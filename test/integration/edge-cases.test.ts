@@ -30,18 +30,18 @@ it('validates onUpdate once, including transitions, with no factories for same-s
         },
     })
     cleanups.push(app.close)
-    const initial = await app.auth.api.createContact({ body: { model: 'feedback', data: { text: 'hi' } } })
+    const initial = await app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'hi' } } })
     const target = { model: 'feedback' as const, id: initial.id }
-    await app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'received' } })
+    await app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'received' } })
     expect(onUpdate).not.toHaveBeenCalled()
-    const moved = await app.auth.api.transitionContact({ body: { ...target, revision: 0, state: 'done' } })
+    const moved = await app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'done' } })
     expect(onUpdate).toHaveBeenCalledTimes(1)
     expect(moved.record).toMatchObject({ managed: 7, revision: 1 })
     valid = false
     await expect(
-        app.auth.api.updateContact({ body: { ...target, revision: 1, data: { text: 'new' } } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
-    expect(app.database.prepare('SELECT text,revision FROM contact_feedback').get()).toMatchObject({
+        app.auth.api.updateFeedback({ body: { ...target, revision: 1, data: { text: 'new' } } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
+    expect(app.database.prepare('SELECT text,revision FROM feedback_feedback').get()).toMatchObject({
         text: 'hi',
         revision: 1,
     })
@@ -84,7 +84,7 @@ it('keeps saved identity on output failures and isolates callback mutation from 
         output: 'failed',
         hooks: { status: 'failed' },
     })
-    expect(app.database.prepare('SELECT text,state FROM contact_feedback').get()).toMatchObject({
+    expect(app.database.prepare('SELECT text,state FROM feedback_feedback').get()).toMatchObject({
         text: 'accepted',
         state: 'received',
     })
@@ -118,7 +118,7 @@ it('rejects non-native validator output and lossy JSON before writing; supports 
         },
     })
     cleanups.push(app.close)
-    const send = (data: unknown) => app.auth.api.createContact({ body: { model: 'feedback', data } as any })
+    const send = (data: unknown) => app.auth.api.createFeedback({ body: { model: 'feedback', data } as any })
     const base = { value: '3', kind: 'idea' }
     const sparse: unknown[] = []
     sparse.length = 2
@@ -148,9 +148,9 @@ it('rejects non-native validator output and lossy JSON before writing; supports 
         withGetter,
         withNonEnumerable,
     ])
-        await expect(send({ ...base, metadata })).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
-    await expect(send({ ...base, value: 'bad' })).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
-    await expect(send({ ...base, kind: 'other' })).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+        await expect(send({ ...base, metadata })).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
+    await expect(send({ ...base, value: 'bad' })).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
+    await expect(send({ ...base, kind: 'other' })).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
     const emptyObj = await send({ ...base, metadata: { a: undefined } })
     expect(emptyObj).toMatchObject({
         record: { value: 3, kind: 'idea', metadata: {} },
@@ -164,7 +164,7 @@ it('rejects non-native validator output and lossy JSON before writing; supports 
     expect(await send({ ...base, tags: ['one'], metadata: { key: 1 } })).toMatchObject({
         record: { value: 3, kind: 'idea', tags: ['one'], metadata: { key: 1 } },
     })
-    expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(3)
+    expect(app.database.prepare('SELECT count(*) AS total FROM feedback_feedback').get()?.total).toBe(3)
 })
 
 it('runs an application abuse guard on both HTTP and direct calls before persistence', async () => {
@@ -186,10 +186,10 @@ it('runs an application abuse guard on both HTTP and direct calls before persist
     })
     cleanups.push(app.close)
     const body = { model: 'feedback' as const, data: { text: 'hello' } }
-    await expect(app.auth.api.createContact({ body })).rejects.toThrow('application rate limit')
+    await expect(app.auth.api.createFeedback({ body })).rejects.toThrow('application rate limit')
     expect((await app.request('create', body)).status).toBe(500)
     expect(guard).toHaveBeenCalledTimes(2)
-    expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(0)
+    expect(app.database.prepare('SELECT count(*) AS total FROM feedback_feedback').get()?.total).toBe(0)
 })
 
 it('scopes create rate limits per actor after authorization and rejects deeply nested JSON', async () => {
@@ -216,16 +216,16 @@ it('scopes create rate limits per actor after authorization and rejects deeply n
     expect((await app.request('create', { model: 'feedback', data: { text: 'spam' } })).status).toBe(403)
     expect((await app.request('create', { model: 'feedback', data: { text: 'spam' } })).status).toBe(429)
     // Alice uses her quota (including null -> defaultValue on omitted required).
-    const first = await app.auth.api.createContact({
+    const first = await app.auth.api.createFeedback({
         headers: alice.headers,
         body: { model: 'feedback', data: { text: null as unknown as string } },
     })
     expect(first.record?.text).toBe('fallback')
     // Alice is now rate-limited, but Bob can still submit.
     await expect(
-        app.auth.api.createContact({ headers: alice.headers, body: { model: 'feedback', data: { text: 'again' } } }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_RATE_LIMIT' } })
-    const second = await app.auth.api.createContact({
+        app.auth.api.createFeedback({ headers: alice.headers, body: { model: 'feedback', data: { text: 'again' } } }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
+    const second = await app.auth.api.createFeedback({
         headers: bob.headers,
         body: { model: 'feedback', data: { text: 'from bob' } },
     })
@@ -235,9 +235,9 @@ it('scopes create rate limits per actor after authorization and rejects deeply n
     let deep: unknown = 'leaf'
     for (let i = 0; i < 25; i++) deep = [deep]
     await expect(
-        app.auth.api.createContact({
+        app.auth.api.createFeedback({
             headers: carol.headers,
             body: { model: 'feedback', data: { text: 'ok', metadata: deep as never } },
         }),
-    ).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
 })
