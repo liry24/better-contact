@@ -303,10 +303,10 @@ it('fails closed on non-APIError policy exceptions while rethrowing explicit API
 
 it('rejects boolean returns and raw errors in before hooks while preserving thrown APIErrors', async () => {
     let mode: 'ok' | 'boolean' | 'raw' | 'api' = 'ok'
-    const runHook = () => {
-        if (mode === 'boolean') return false as unknown as void
+    const runHook = (): void => {
         if (mode === 'raw') throw new Error('boom')
         if (mode === 'api') throw new APIError('UNPROCESSABLE_ENTITY', { code: 'HOOK_VETO', message: 'Explicit veto' })
+        return mode === 'boolean' ? (false as unknown as void) : undefined
     }
     const afterHook = vi.fn<() => void>()
     let activeBeforeTarget:
@@ -319,9 +319,8 @@ it('rejects boolean returns and raw errors in before hooks while preserving thro
         | 'transition'
         | 'leave'
         | 'delete' = 'none'
-    const guardHook = (target: typeof activeBeforeTarget) => () => {
-        if (activeBeforeTarget === target) return runHook()
-    }
+    const guardHook = (target: typeof activeBeforeTarget) => (): void =>
+        activeBeforeTarget === target ? runHook() : undefined
     const app = await setup({
         models: {
             feedback: {
@@ -434,9 +433,7 @@ it('reports completed, skipped, and failed after hooks and rejects boolean retur
                     received: {
                         default: true,
                         hooks: {
-                            afterEnter: () => {
-                                if (enterAfterFail) return false as unknown as void
-                            },
+                            afterEnter: (): void => (enterAfterFail ? (false as unknown as void) : undefined),
                             afterLeave: () => {
                                 if (leaveAfterFail) throw new Error('leave failed')
                             },
@@ -454,9 +451,9 @@ it('reports completed, skipped, and failed after hooks and rejects boolean retur
                 },
                 hooks: {
                     create: {
-                        after: () => {
+                        after: (): void => {
                             if (createAfterMode === 'throw') throw new Error('create after failed')
-                            if (createAfterMode === 'boolean') return true as unknown as void
+                            return createAfterMode === 'boolean' ? (true as unknown as void) : undefined
                         },
                     },
                     update: { after: () => {} },
