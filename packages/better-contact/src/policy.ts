@@ -13,6 +13,7 @@ export type ContactStaffListPolicyOptions = ContactRolePolicyOptions & {
     ownerField?: string | undefined
 }
 
+/** Builds a deduplicated `in` list-access scope, or `false` when empty (up to 100 unique values; larger lists fail with `403 CONTACT_SCOPE`). */
 export function scopeIn<F extends string, const V extends string>(
     field: F,
     values: readonly V[],
@@ -66,7 +67,7 @@ function hasAllowedRole(
     if (!Object.hasOwn(session.user, roleField)) return false
     const raw = session.user[roleField]
     if (typeof raw === 'string') {
-        if (options?.commaSeparated ?? true) {
+        if (options?.commaSeparated === true) {
             return raw.split(',').some((part) => {
                 const trimmed = part.trim()
                 return trimmed.length > 0 && allowed.has(trimmed)
@@ -101,25 +102,32 @@ export const contactPolicy = {
 
     ownList(ownerField = 'userId'): ContactListPolicy {
         const field = validateFieldName(ownerField, 'ownList')
-        return ({ session }) => (session ? { where: [{ field, value: session.user.id }] } : false)
+        return ({ session }) =>
+            session && typeof session.user.id === 'string' && session.user.id.length > 0
+                ? { where: [{ field, value: session.user.id }] }
+                : false
     },
 
     role(roles: string | readonly string[], options?: ContactRolePolicyOptions): ContactPolicy {
         const allowed = normalizeRoles(roles)
+        if (options?.roleField !== undefined) validateFieldName(options.roleField, 'role field')
         return ({ session }) => hasAllowedRole(session, allowed, options)
     },
 
     roleList(roles: string | readonly string[], options?: ContactRolePolicyOptions): ContactListPolicy {
         const allowed = normalizeRoles(roles)
+        if (options?.roleField !== undefined) validateFieldName(options.roleField, 'role field')
         return ({ session }) => (hasAllowedRole(session, allowed, options) ? allowAllScope : false)
     },
 
     staffOrOwnList(roles: string | readonly string[], options?: ContactStaffListPolicyOptions): ContactListPolicy {
         const allowed = normalizeRoles(roles)
+        if (options?.roleField !== undefined) validateFieldName(options.roleField, 'role field')
         const ownerField = validateFieldName(options?.ownerField ?? 'userId', 'staffOrOwnList')
         return ({ session }) => {
             if (!session) return false
             if (hasAllowedRole(session, allowed, options)) return allowAllScope
+            if (typeof session.user.id !== 'string' || !session.user.id.length) return false
             return { where: [{ field: ownerField, value: session.user.id }] }
         }
     },
@@ -173,8 +181,14 @@ export const contactPolicy = {
     },
 
     all<C extends ContactAccessContext = ContactAccessContext>(
-        ...policies: readonly ((context: C) => boolean | Promise<boolean>)[]
+        ...policies: readonly [
+            (context: C) => boolean | Promise<boolean>,
+            ...((context: C) => boolean | Promise<boolean>)[],
+        ]
     ): (context: C) => Promise<boolean> {
+        if (!policies.length || policies.some((policy) => typeof policy !== 'function')) {
+            throw new Error('Contact all policy combinator requires at least one policy function')
+        }
         return async (context) => {
             for (const policy of policies) {
                 const allowed: unknown = await policy(context)
@@ -185,8 +199,14 @@ export const contactPolicy = {
     },
 
     any<C extends ContactAccessContext = ContactAccessContext>(
-        ...policies: readonly ((context: C) => boolean | Promise<boolean>)[]
+        ...policies: readonly [
+            (context: C) => boolean | Promise<boolean>,
+            ...((context: C) => boolean | Promise<boolean>)[],
+        ]
     ): (context: C) => Promise<boolean> {
+        if (!policies.length || policies.some((policy) => typeof policy !== 'function')) {
+            throw new Error('Contact any policy combinator requires at least one policy function')
+        }
         return async (context) => {
             for (const policy of policies) {
                 const allowed: unknown = await policy(context)

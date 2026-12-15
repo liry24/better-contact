@@ -27,6 +27,7 @@ import {
     contactPolicy,
     defineStates,
     hmacAnonymousScope,
+    mergeModelDefaults,
     publicForm,
     scopeIn,
     ticketWorkflow,
@@ -35,6 +36,7 @@ import {
     userReference,
 } from '../packages/better-contact/src/index'
 import type {
+    ContactAfterHook,
     ContactAnonymousScopeResolver,
     ContactCreateBody,
     ContactCreateChanges,
@@ -47,12 +49,15 @@ import type {
     ContactMaintenanceBody,
     ContactModel,
     ContactModelDefaults,
+    ContactModels,
     ContactOperation,
+    ContactOptions,
     ContactPolicy,
     ContactRecord,
     ContactResolveContext,
     ContactScopeTerm,
     ContactSession,
+    ContactUpdateBody,
 } from '../packages/better-contact/src/index'
 
 type IsAny<T> = 0 extends 1 & T ? true : false
@@ -71,6 +76,7 @@ const auth = betterAuth({
             onHookError(event) {
                 assertType<Equal<typeof event.model, 'feedback' | 'inquiry' | 'abuse_report'>>()
                 assertType<Equal<typeof event.operation, ContactOperation>>()
+                assertType<Equal<typeof event.hook, ContactAfterHook>>()
             },
             rateLimitScope: ({ headers }) => headers.get('x-ip'),
             models: {
@@ -757,9 +763,15 @@ async function presetAndClientDxChecks() {
         void outcome
         const bulkApplied = applyContactBulkResult(
             state.data.records,
-            [{ operation: 'transition', id: firstTicket.id }],
+            [{ operation: 'transition', id: firstTicket.id, state: 'in_progress' }],
             { results: [] },
         )
+        assertType<Equal<typeof bulkApplied.outputFailedIds, string[]>>()
+        assertType<Equal<typeof bulkApplied.conflictIds, string[]>>()
+        const viewHasPrev: boolean = view.hasPrev
+        const viewPrevPage: () => Promise<void> = view.prevPage
+        void viewHasPrev
+        void viewPrevPage
         void bulkApplied
     }
     const maint: ContactMaintenanceBody<PresetModels> = {
@@ -771,8 +783,142 @@ async function presetAndClientDxChecks() {
         idempotencyKey: undefined,
     }
     void maint
+
+    const updateWithExactUndefined: ContactUpdateBody<PresetModels> = {
+        model: 'support_inquiry',
+        id: '1',
+        revision: 0,
+        data: { subject: undefined, urgent: undefined },
+    }
+    const maintUpdateWithUndefined: ContactMaintenanceBody<PresetModels> = {
+        operation: 'update',
+        model: 'support_inquiry',
+        id: '1',
+        revision: 0,
+        data: { subject: undefined, urgent: undefined },
+    }
+    const maintCreateWithOptionalUndefined: ContactMaintenanceBody<{
+        opt: { fields: { title: { type: 'string' }; note: { type: 'string'; required: false } }; states: { open: {} } }
+    }> = {
+        operation: 'create',
+        model: 'opt',
+        data: { title: 'hi', note: undefined },
+    }
+    void updateWithExactUndefined
+    void maintUpdateWithUndefined
+    void maintCreateWithOptionalUndefined
 }
 void presetAndClientDxChecks
+
+// Item 2.2: ContactOptions.onHookError uses ContactAfterHook uniformly.
+const typedOnHookErrorOptions: ContactOptions<ContactModels> = {
+    models: { note: standaloneModel },
+    onHookError: ({ hook }) => {
+        assertType<Equal<typeof hook, ContactAfterHook>>()
+    },
+}
+void typedOnHookErrorOptions
+
+// Item 1.9: mergeModelDefaults preserves literal models, states, idempotency, and list when passed to contact().
+const mergedLiteralModels = mergeModelDefaults(
+    {
+        states: { queued: { default: true }, done: {} },
+        idempotency: false,
+        list: { filters: ['state'], orderBy: ['createdAt'], count: true },
+    },
+    {
+        issue: {
+            fields: { summary: { type: 'string' }, tag: { type: 'string' } },
+            list: { filters: undefined, search: ['summary'] },
+        },
+    },
+)
+const mergedLiteralAuth = betterAuth({ plugins: [contact({ models: mergedLiteralModels })] })
+const mergedLiteralClient = createAuthClient({ plugins: [contactClient<typeof mergedLiteralAuth>()] })
+type MergedLiteralModels = (typeof mergedLiteralAuth.options.plugins)[0]['options']['models']
+async function checkMergedLiteralTypes() {
+    await mergedLiteralClient.contact.issue.create({ data: { summary: 'x', tag: 'y' } })
+    await mergedLiteralClient.contact.issue.transition({ id: '1', revision: 0, state: 'done' })
+    // @ts-expect-error Preserved defaults.idempotency: false forbids idempotencyKey.
+    await mergedLiteralClient.contact.issue.create({ data: { summary: 'x', tag: 'y' }, idempotencyKey: 'no' })
+    // @ts-expect-error Preserved defaults.states rejects unknown state.
+    await mergedLiteralClient.contact.issue.transition({ id: '1', revision: 0, state: 'nope' })
+    const q: ContactFriendlyListQuery<MergedLiteralModels['issue']> = {
+        filters: { state: 'queued' },
+        search: { field: 'summary', term: 'x' },
+        orderBy: { field: 'createdAt', direction: 'asc' },
+        count: true,
+    }
+    void q
+}
+void checkMergedLiteralTypes
+
+// Item 1.9: concrete models without list subkeys disallow arbitrary strings/count: true.
+type NoListModel = { fields: { msg: { type: 'string' } }; states: { open: {} } }
+type OnlyFiltersModel = {
+    fields: { msg: { type: 'string' } }
+    states: { open: {} }
+    list: { filters: readonly ['state'] }
+}
+const okOnlyIdOrder: ContactFriendlyListQuery<NoListModel> = {
+    orderBy: { field: 'id', direction: 'asc' },
+    count: false,
+}
+// @ts-expect-error Concrete model without list.filters disallows filters.
+const badNoListFilter: ContactFriendlyListQuery<NoListModel> = { filters: { msg: 'x' } }
+// @ts-expect-error Concrete model without list.orderBy only allows id.
+const badNoListOrder: ContactFriendlyListQuery<NoListModel> = { orderBy: { field: 'createdAt', direction: 'asc' } }
+// @ts-expect-error Concrete model without list.search disallows search.
+const badNoListSearch: ContactFriendlyListQuery<NoListModel> = { search: { field: 'msg', term: 'x' } }
+// @ts-expect-error Concrete model without list.count: true disallows count: true.
+const badNoListCount: ContactFriendlyListQuery<NoListModel> = { count: true }
+// @ts-expect-error Concrete model with only list.filters forbids count: true.
+const badFilterCount: ContactFriendlyListQuery<OnlyFiltersModel> = { count: true }
+void okOnlyIdOrder
+void badNoListFilter
+void badNoListOrder
+void badNoListSearch
+void badNoListCount
+void badFilterCount
+
+// Item 2.6: inline state hooks preserve S and contextual callback types, and list configs reject typos while allowing 'revision'.
+const inlineHooksInquiry = userInquiry({
+    fields: { subject: { type: 'string' } },
+    states: {
+        pending: {
+            default: true,
+            hooks: {
+                beforeEnter: (ctx) => {
+                    assertType<Equal<IsAny<typeof ctx>, false>>()
+                    assertType<Equal<typeof ctx.changes.subject, string | undefined>>()
+                    assertType<Equal<typeof ctx.targetState, 'pending' | 'resolved' | null>>()
+                },
+            },
+        },
+        resolved: {},
+    },
+    list: { filters: ['state', 'revision', 'subject'], orderBy: ['revision', 'createdAt'], count: true },
+})
+assertType<Equal<keyof typeof inlineHooksInquiry.states, 'pending' | 'resolved'>>()
+// @ts-expect-error Preset list rejects nonexistent fields.
+userInquiry({ fields: { subject: { type: 'string' } }, list: { filters: ['typo'] } })
+// @ts-expect-error Preset list excludes custom string widening on search.
+ticketWorkflow({ staffRoles: ['support'], fields: { subject: { type: 'string' } }, list: { search: ['typo'] } })
+contact({
+    models: {
+        bad_list_model: {
+            ...definition,
+            // @ts-expect-error Model list config rejects unknown properties such as sortBy.
+            list: { sortBy: ['createdAt'] },
+        },
+    },
+})
+
+// Item 1.4: empty all()/any() combinators are rejected at compile time.
+// @ts-expect-error contactPolicy.all requires at least one policy.
+contactPolicy.all()
+// @ts-expect-error contactPolicy.any requires at least one policy.
+contactPolicy.any()
 
 // @ts-expect-error publicForm disallows omitting both anonymousScope and idempotency: false.
 publicForm({ fields: { msg: { type: 'string' } } })

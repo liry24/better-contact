@@ -201,6 +201,36 @@ it('createContactSubmitter manages keys, retries, edits, in-flight dedupe, norma
 
     const badCustom = createContactSubmitter(createFn, { generateKey: () => 'too-short' })
     await expect(async () => badCustom.submit({ message: 'x' })).rejects.toThrow(/16-128/u)
+
+    // 409 CONTACT_IDEMPOTENCY_CONFLICT clears activeKey so the next submit generates a fresh key.
+    let conflictSeq = 0
+    const conflictSubmitter = createContactSubmitter(
+        async () => ({
+            data: null,
+            error: { code: 'CONTACT_IDEMPOTENCY_CONFLICT', status: 409, message: 'Conflict' },
+        }),
+        { generateKey: () => `conflict-key-00000${++conflictSeq}` },
+    )
+    const conflictRes = await conflictSubmitter.submit({ message: 'same' })
+    expect(conflictRes.error?.code).toBe('CONTACT_IDEMPOTENCY_CONFLICT')
+    expect(conflictSubmitter.pendingKey).toBeNull()
+    await conflictSubmitter.submit({ message: 'same' })
+    expect(conflictSeq).toBe(2)
+
+    // Non-plain objects defining .toJSON() (e.g. URL) produce distinct canonical signatures.
+    const urlSubmitter = createContactSubmitter(
+        async ({ data }: { data: { link: URL }; idempotencyKey: string }) => {
+            void data
+            return { data: null, error: { code: 'TEMP', status: 503, message: 'Retry' } }
+        },
+        { generateKey: () => `url-key-0000000000${++conflictSeq}` },
+    )
+    await urlSubmitter.submit({ link: new URL('https://a.example/one') })
+    const firstUrlKey = urlSubmitter.pendingKey
+    await urlSubmitter.submit({ link: new URL('https://a.example/one') })
+    expect(urlSubmitter.pendingKey).toBe(firstUrlKey)
+    await urlSubmitter.submit({ link: new URL('https://a.example/two') })
+    expect(urlSubmitter.pendingKey).not.toBe(firstUrlKey)
 })
 
 it('mutateContactRecord handles conflicts with reload and conditional single retry', async () => {
@@ -269,6 +299,25 @@ it('mutateContactRecord handles conflicts with reload and conditional single ret
         conflict: false,
         latest,
     })
+
+    const updatedRecord = { id: 'r1', revision: 4, state: 'resolved', message: 'v4' }
+    const retriedWithRecord = await mutateContactRecord(
+        initial,
+        async ({ revision }) =>
+            revision === 0
+                ? { data: null, error: { code: 'CONTACT_CONFLICT', status: 409, message: 'conflict' } }
+                : { data: { record: updatedRecord }, error: null },
+        {
+            onConflict: 'retry',
+            read: async () => ({ data: { record: latest }, error: null }),
+        },
+    )
+    expect(retriedWithRecord).toEqual({
+        data: { record: updatedRecord },
+        error: null,
+        conflict: false,
+        latest: updatedRecord,
+    })
 })
 
 it('applyContactBulkResult reconciles records positionally without mutating input', () => {
@@ -279,7 +328,7 @@ it('applyContactBulkResult reconciles records positionally without mutating inpu
     ]
     const items = [
         { operation: 'update' as const, id: '1' },
-        { operation: 'transition' as const, id: '2' },
+        { operation: 'transition' as const, id: '2', state: 'closed' },
         { operation: 'delete' as const, id: '3' },
         { operation: 'update' as const, id: 'missing' },
     ]
@@ -313,8 +362,31 @@ it('applyContactBulkResult reconciles records positionally without mutating inpu
     expect(records[0]?.text).toBe('one')
     expect(applied.records).toEqual([
         { id: '1', revision: 1, state: 'open', text: 'one-v2' },
-        { id: '2', revision: 2, state: 'open', text: 'two' },
+        { id: '2', revision: 2, state: 'closed', text: 'two' },
     ])
-    expect(applied.failures).toEqual([{ index: 3, id: 'missing', code: 'CONTACT_CONFLICT', message: 'Stale revision' }])
+    expect(applied.failures).toEqual([{ id: 'missing', code: 'CONTACT_CONFLICT', message: 'Stale revision' }])
     expect(applied.conflictIds).toEqual(['missing'])
+    expect(applied.outputFailedIds).toEqual(['2'])
+
+    expect(() => applyContactBulkResult(records, items, { results: [] })).toThrow(RangeError)
+    expect(() =>
+        applyContactBulkResult(records, [{ operation: 'update', id: '1' }], {
+            results: [{ status: 'failed', id: '2', error: { code: 'ERR', message: 'm' } }],
+        }),
+    ).toThrow(RangeError)
+    expect(() =>
+        applyContactBulkResult(records, [{ operation: 'update', id: '1' }], {
+            results: [{ status: 'success', result: { id: '2', revision: 1, record: null, output: 'failed' } }],
+        }),
+    ).toThrow(RangeError)
+    expect(() =>
+        applyContactBulkResult(records, [{ operation: 'update', id: '1' }], {
+            results: [{ status: 'success', result: { deleted: true } }],
+        }),
+    ).toThrow(RangeError)
+    expect(() =>
+        applyContactBulkResult(records, [{ operation: 'delete', id: '1' }], {
+            results: [{ status: 'success', result: { id: '1', revision: 1, record: null, output: 'ok' } }],
+        }),
+    ).toThrow(RangeError)
 })

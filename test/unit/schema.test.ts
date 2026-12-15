@@ -3,7 +3,7 @@ import * as z from 'zod'
 
 import { contact, mergeModelDefaults } from '../../packages/better-contact/src/index'
 import type { ContactModel, ContactModelDefaults } from '../../packages/better-contact/src/index'
-import { buildSchema, normalizeFieldValue, prepare } from '../../packages/better-contact/src/schema'
+import { buildSchema, normalizeFieldValue, prepare, present } from '../../packages/better-contact/src/schema'
 
 const valid = { states: { received: { default: true } }, fields: { message: { type: 'string' as const } } }
 it.each(Object.getOwnPropertyNames(Object.prototype))('rejects prototype member %s as a field or column', (name) => {
@@ -232,6 +232,12 @@ it('merges defaults cleanly without mutating caller defaults or models and rejec
     })
     expect(noDefaultsMerged.plain?.access).toBe(mutableAccess)
 
+    const undefOverride = mergeModelDefaults(
+        { states: { open: { default: true } }, list: { filters: ['state'], orderBy: ['createdAt'], count: true } },
+        { note: { fields: { title: { type: 'string' } }, list: { filters: undefined, count: false } } },
+    )
+    expect(undefOverride.note.list).toEqual({ filters: ['state'], orderBy: ['createdAt'], count: false })
+
     expect(() =>
         mergeModelDefaults(
             { schema: { modelName: 'forbidden' } as unknown as NonNullable<ContactModelDefaults['schema']> },
@@ -368,4 +374,19 @@ it('normalizes JSON undefined properties and rejects unsafe or oversized JSON st
     ]) {
         expect(() => normalizeFieldValue(jsonField, bad)).toThrow(/incompatible with its native storage type/u)
     }
+
+    await expect(
+        present(
+            { label: { type: 'string', validator: { output: z.string().min(5) } } },
+            {
+                id: 'r1',
+                userId: null,
+                state: 'open',
+                revision: 0,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+                label: 'bad',
+            },
+        ),
+    ).rejects.toMatchObject({ statusCode: 500, body: { code: 'CONTACT_OUTPUT' } })
 })

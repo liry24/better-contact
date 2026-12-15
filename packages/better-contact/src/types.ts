@@ -168,6 +168,7 @@ export type ContactModelDefaults<
     access?: ContactModel['access'] | undefined
     hooks?: ContactModel['hooks'] | undefined
 }
+export type ContactAfterHook = `${ContactOperation}.after` | 'afterEnter' | 'afterLeave'
 export type ContactOptions<M extends ContactModels> = {
     models: M
     defaults?: ContactModelDefaults | undefined
@@ -188,7 +189,7 @@ export type ContactOptions<M extends ContactModels> = {
               model: string
               operation: ContactOperation
               id: string | null
-              hook: string
+              hook: ContactAfterHook
               error: unknown
           }) => void | Promise<void>)
         | undefined
@@ -430,7 +431,7 @@ export type InferredContactOptions<
             fields: F[K]
         }
     } & {
-        [K in keyof NoInfer<F>]: Pick<ContactModel, 'schema' | 'validate'> & {
+        [K in keyof NoInfer<F>]: Pick<ContactModel, 'schema' | 'list' | 'validate'> & {
             access?:
                 | ModelAccess<
                       K & string,
@@ -508,7 +509,13 @@ export type InferredContactOptions<
         }
     } & {
         [K in keyof L]: Pick<ContactModel, 'fields' | 'schema' | 'validate'> & {
-            list?: L[K]
+            list?:
+                | {
+                      [P in keyof L[K]]: P extends keyof NonNullable<ContactModel['list']>
+                          ? L[K][P] & NonNullable<ContactModel['list']>[P]
+                          : never
+                  }
+                | undefined
         }
     }
 } & Omit<ContactOptions<ContactModels>, 'models' | 'defaults' | 'guard' | 'onHookError'> & {
@@ -528,7 +535,7 @@ export type InferredContactOptions<
                   model: keyof NoInfer<F> & string
                   operation: ContactOperation
                   id: string | null
-                  hook: `${ContactOperation}.after` | 'afterEnter' | 'afterLeave'
+                  hook: ContactAfterHook
                   error: unknown
               }) => void | Promise<void>)
             | undefined
@@ -595,8 +602,14 @@ export type ContactCreateResult<M extends ContactDefinitions = ContactDefinition
         | (M[K] extends { idempotency: false } ? never : { model: K; id: string; accepted: true; replayed: true })
 }[keyof M & string]
 export type ContactTargetBody<M extends ContactDefinitions> = { model: keyof M & string; id: string }
+type ExactPartial<T> = { [P in keyof T]?: T[P] | undefined }
 export type ContactUpdateBody<M extends ContactDefinitions> = {
-    [K in keyof M & string]: { model: K; id: string; revision: number; data: Partial<ContactInput<M[K]['fields']>> }
+    [K in keyof M & string]: {
+        model: K
+        id: string
+        revision: number
+        data: ExactPartial<ContactInput<M[K]['fields']>>
+    }
 }[keyof M & string]
 export type ContactTransitionBody<M extends ContactDefinitions> = {
     [K in keyof M & string]: { model: K; id: string; revision: number; state: keyof M[K]['states'] & string }
@@ -661,6 +674,7 @@ export type ContactMaintenanceBody<M extends ContactDefinitions> = {
                   [P in keyof M[K]['fields'] as OptionalInput<M[K]['fields'][P]> extends true ? P : never]?:
                       | InputValue<M[K]['fields'][P]>
                       | (M[K]['fields'][P] extends { required: false } ? null : never)
+                      | undefined
               }
               userId?: string | null | undefined
               state?: (keyof M[K]['states'] & string) | undefined
@@ -671,11 +685,12 @@ export type ContactMaintenanceBody<M extends ContactDefinitions> = {
               model: K
               id: string
               revision: number
-              data: Partial<{
-                  [P in keyof M[K]['fields']]:
+              data: {
+                  [P in keyof M[K]['fields']]?:
                       | InputValue<M[K]['fields'][P]>
                       | (M[K]['fields'][P] extends { required: false } ? null : never)
-              }>
+                      | undefined
+              }
           }
         | (ContactTransitionBody<Pick<M, K>> & { operation: 'transition' })
         | (ContactTargetBody<Pick<M, K>> & { operation: 'delete'; revision: number })

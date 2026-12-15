@@ -1709,14 +1709,26 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
     expect(replayedLead).toEqual({ model: 'lead', id: createdLead.id, accepted: true, replayed: true })
     expect(guardCalls).toBe(1)
 
-    // Mismatched payload on same key fails 409 CONFLICT without running guard.
+    // Mismatched payload with spent token runs guard and fails 403 CONTACT_TURNSTILE (closes existence oracle).
     await expect(
         auth.api.createContact({
             headers: leadHeaders,
             body: { model: 'lead', data: { email: 'bob@example.com' }, idempotencyKey: leadKey },
         }),
+    ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
+    expect(guardCalls).toBe(2)
+
+    // Mismatched payload with a fresh valid Turnstile token passes guard and fails 409 CONFLICT.
+    await expect(
+        auth.api.createContact({
+            headers: new Headers({
+                'x-forwarded-for': '203.0.113.5, 10.0.0.1',
+                'x-turnstile-token': 'one-time-token-2',
+            }),
+            body: { model: 'lead', data: { email: 'bob@example.com' }, idempotencyKey: leadKey },
+        }),
     ).rejects.toMatchObject({ statusCode: 409, body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
-    expect(guardCalls).toBe(1)
+    expect(guardCalls).toBe(3)
 
     // New key with already-spent Turnstile token fails 403 CONTACT_TURNSTILE.
     await expect(
@@ -1725,7 +1737,7 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
             body: { model: 'lead', data: { email: 'alice@example.com' }, idempotencyKey: 'lead-idempotency-key-0002' },
         }),
     ).rejects.toMatchObject({ statusCode: 403, body: { code: 'CONTACT_TURNSTILE' } })
-    expect(guardCalls).toBe(2)
+    expect(guardCalls).toBe(4)
 
     // 2. Setup users with roles for userInquiry and ticketWorkflow tests.
     const { test } = await auth.$context
@@ -1801,4 +1813,60 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
     await expect(
         auth.api.deleteContact({ headers: adminHeaders, body: { model: 'ticket', id: tkt.id, revision: 1 } }),
     ).resolves.toMatchObject({ deleted: true })
+})
+
+it('returns 500 CONTACT_OUTPUT when present() output validation fails and enforces Origin/CSRF checks in setup()', async () => {
+    let corruptOnRead = false
+    const app = await setup({
+        models: {
+            report: {
+                idempotency: false,
+                fields: {
+                    code: {
+                        type: 'string',
+                        validator: {
+                            output: {
+                                '~standard': {
+                                    version: 1,
+                                    vendor: 'test',
+                                    validate: (value) =>
+                                        corruptOnRead ? { issues: [{ message: 'corrupted' }] } : { value },
+                                },
+                            },
+                        },
+                    },
+                },
+                states: { open: { default: true } },
+                access: {
+                    create: allow,
+                    read: allow,
+                    list: () => ({ where: [] }),
+                },
+            },
+        },
+    })
+    cleanups.push(app.close)
+
+    const created = await app.auth.api.createContact({
+        body: { model: 'report', data: { code: 'valid' } },
+    })
+    corruptOnRead = true
+
+    await expect(app.auth.api.readContact({ body: { model: 'report', id: created.id } })).rejects.toMatchObject({
+        statusCode: 500,
+        body: { code: 'CONTACT_OUTPUT' },
+    })
+    await expect(app.auth.api.listContacts({ body: { model: 'report' } })).rejects.toMatchObject({
+        statusCode: 500,
+        body: { code: 'CONTACT_OUTPUT' },
+    })
+    expect((await app.request('read', { model: 'report', id: created.id })).status).toBe(500)
+    expect((await app.request('list', { model: 'report' })).status).toBe(500)
+
+    const evilPost = await app.request(
+        'list',
+        { model: 'report' },
+        new Headers({ origin: 'https://evil.example', cookie: 'csrf_test=1' }),
+    )
+    expect(evilPost.status).toBe(403)
 })

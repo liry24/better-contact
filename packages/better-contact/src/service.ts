@@ -16,11 +16,13 @@ import {
     scalarTypes,
     storageValue,
     tableName,
+    validateOmittedFields,
 } from './schema'
 import { lookupSubmission, resolveAnonymousScope, submissionToken, validateIdempotencyKey } from './submission'
 import type { ContactAdapter } from './submission'
 import type {
     ContactAccessContext,
+    ContactAfterHook,
     ContactHook,
     ContactHookContext,
     ContactHookResult,
@@ -37,6 +39,7 @@ import type {
 type Actor = { session: ContactSession; headers: Headers }
 type Target = { model: string; id: string; revision?: number | undefined }
 type NamedHook = readonly [string, ContactHook | undefined]
+type AfterNamedHook = readonly [ContactAfterHook, ContactHook | undefined]
 type ContactLogger = { error: (message: string, ...args: unknown[]) => void }
 
 function isolated<T extends { headers: Headers }>(event: T): T {
@@ -234,7 +237,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
         return options.models[name]!
     }
     async function after(
-        hooks: NamedHook[],
+        hooks: readonly AfterNamedHook[],
         event: ContactHookContext,
         logger?: ContactLogger,
     ): Promise<ContactHookResult> {
@@ -342,7 +345,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             token = key ? await submissionToken(actor, body.model, key, validIdempotencyScope) : null
         }
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
-        const defaults = { keys: [] as string[], replay: !!existing }
+        const defaults = { keys: [] as string[], replay: !!existing, deferredValidationKeys: [] as string[] }
         const data = await prepare(definition.fields, body.data, 'create', managed, maxBytes, defaults)
         // Only normalized, explicitly submitted values identify content. Generated defaults,
         // resolved values and adapter encodings never enter this versioned fingerprint.
@@ -359,30 +362,40 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             ? 'v1:' +
               (await digest(['contact-content-v1', submitted, ...(managed && body.state !== undefined ? [state] : [])]))
             : null
+        const matchesExisting =
+            existing !== null && existing.submissionToken === token && existing.submissionFingerprint === fingerprint
+        if (existing && !matchesExisting && defaults.deferredValidationKeys.length > 0) {
+            await validateOmittedFields(definition.fields, defaults.deferredValidationKeys)
+        }
         const event = context(actor, body.model, 'create', null, existing ? submitted : data, state)
         await authorize(definition, event, managed)
-        async function replay(record: StoredRecord, recheckAuth = false) {
+        async function replay(record: StoredRecord, recheckAuth = false, guardRan = false) {
             // Recheck policy after races too. A receipt never grants read/list access or returns row contents.
             if (recheckAuth) await authorize(definition, { ...event, changes: submitted }, managed)
+            let permitted: unknown = true
+            let replayError: APIError | null = null
             if (!managed) {
                 const replayPolicy = definition.idempotency && definition.idempotency.replay
-                let permitted: unknown = true
                 if (replayPolicy) {
                     try {
                         permitted = await replayPolicy(isolated({ ...event, record, changes: submitted }))
                     } catch (error) {
-                        if (error instanceof APIError) throw error
-                        permitted = false
+                        if (error instanceof APIError) replayError = error
+                        else permitted = false
                     }
                 }
-                if (permitted !== true) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
             }
-            if (record.submissionToken !== token || record.submissionFingerprint !== fingerprint)
+            const matched = record.submissionToken === token && record.submissionFingerprint === fingerprint
+            if (replayError !== null || permitted !== true || !matched) {
+                if (!managed && !guardRan) await options.guard?.(isolated(event))
+                if (replayError !== null) throw replayError
+                if (permitted !== true) fail('NOT_FOUND', 'Contact record unavailable', 'NOT_FOUND')
                 fail(
                     'IDEMPOTENCY_CONFLICT',
                     'Submission key was used with different content or normalization version',
                     'CONFLICT',
                 )
+            }
             return { model: body.model, id: record.id, accepted: true as const, replayed: true as const }
         }
         if (existing) return replay(existing)
@@ -440,7 +453,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
                     /* Outcome remains uncertain. */
                 }
             }
-            if (winner) return replay(winner, true)
+            if (winner) return replay(winner, true, true)
             throw error
         }
         const hooks = await after(
@@ -553,7 +566,7 @@ export function createService<M extends ContactModels>(options: ContactOptions<M
             set: { ...changes, ...(operation === 'transition' ? { state: body.state } : {}), updatedAt: new Date() },
         })
         if (!saved) fail('CONFLICT', 'Contact revision changed; reload before retrying', 'CONFLICT')
-        const afterHooks: NamedHook[] =
+        const afterHooks: AfterNamedHook[] =
             operation === 'transition'
                 ? [
                       ['afterLeave', leaving?.afterLeave],

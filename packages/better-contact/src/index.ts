@@ -46,6 +46,7 @@ export { mergeModelDefaults } from './schema'
 export { contactDateHeader } from './wire'
 export type {
     ContactAccessContext,
+    ContactAfterHook,
     ContactAnonymousScopeResolver,
     ContactBulkBody,
     ContactBulkResult,
@@ -424,7 +425,7 @@ export function contact<
 >(configuration: InferredContactOptions<F, S, I, DS, DI, L, DL>) {
     type M = InferredModels<F, S, I, DS, DI, L, DL>
     const raw = configuration as unknown as ContactOptions<M>
-    const mergedModels = mergeModelDefaults(raw.defaults, raw.models) as M
+    const mergedModels = mergeModelDefaults(raw.defaults, raw.models) as unknown as M
     const options: ContactOptions<M> = { ...raw, models: mergedModels }
     const schema = buildSchema(options.models) as {
         [K in keyof M & string as `contact_${K}`]: {

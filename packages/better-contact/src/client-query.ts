@@ -24,9 +24,11 @@ export type ContactListQueryState<D extends ContactDefinition = ContactDefinitio
 
 export type ContactListQueryView<D extends ContactDefinition = ContactDefinition, K extends string = string> = {
     readonly list: ReadableAtom<ContactListQueryState<D, K>>
+    readonly hasPrev: boolean
     readonly refetch: () => Promise<void>
     readonly setQuery: (next: ContactFriendlyListQuery<D>) => Promise<void>
     readonly nextPage: () => Promise<void>
+    readonly prevPage: () => Promise<void>
     readonly resetPage: () => Promise<void>
     readonly dispose: () => void
 }
@@ -133,6 +135,7 @@ export function contactQueryClient<
                 type State = ContactListQueryState<D, K>
                 const authMode = options?.auth ?? 'required'
                 let currentQuery: ContactFriendlyListQuery<D> = initialQuery ? { ...initialQuery } : {}
+                let cursorHistory: (string | null | undefined)[] = []
                 let disposed = false
                 let epoch = 0
                 let revision = 0
@@ -175,6 +178,21 @@ export function contactQueryClient<
                 const setState = (next: State) => {
                     currentState = next
                     list.set(next)
+                }
+
+                const resetSessionScope = (pending: boolean) => {
+                    epoch++
+                    cursorHistory = []
+                    currentQuery = { ...currentQuery, cursor: initialQuery?.cursor }
+                    activeController?.abort()
+                    activeController = null
+                    setState({
+                        data: null,
+                        error: null,
+                        isPending: pending,
+                        isRefetching: false,
+                        refetch,
+                    })
                 }
 
                 const guardedFetch = (async (url: string, fetchOpts?: Record<string, unknown>) => {
@@ -232,9 +250,8 @@ export function contactQueryClient<
                             if (isStale()) return
                             await origOnError?.(ctx)
                             if (isStale()) return
-                            const queryState = authQuery.get()
                             setState({
-                                data: queryState.data,
+                                data: currentState.data,
                                 error: normalizeQueryError(ctx.error),
                                 isPending: false,
                                 isRefetching: false,
@@ -290,23 +307,14 @@ export function contactQueryClient<
                         if (authMode === 'required') {
                             if (!nextAuth.hasSession) {
                                 if (prevAuth.hasSession || prevAuth.isPending !== nextAuth.isPending) {
-                                    epoch++
-                                    activeController?.abort()
-                                    activeController = null
-                                    setState({
-                                        data: null,
-                                        error: null,
-                                        isPending: nextAuth.isPending,
-                                        isRefetching: false,
-                                        refetch,
-                                    })
+                                    resetSessionScope(nextAuth.isPending)
                                 }
                             } else if (!prevAuth.hasSession || prevAuth.userId !== nextAuth.userId) {
-                                epoch++
+                                resetSessionScope(true)
                                 void refetch()
                             }
                         } else if (prevAuth.hasSession !== nextAuth.hasSession || prevAuth.userId !== nextAuth.userId) {
-                            epoch++
+                            resetSessionScope(true)
                             void refetch()
                         }
                         prevAuth = nextAuth
@@ -326,10 +334,14 @@ export function contactQueryClient<
 
                 return {
                     list,
+                    get hasPrev() {
+                        return cursorHistory.length > 0
+                    },
                     refetch,
                     async setQuery(next) {
                         if (disposed) return
                         epoch++
+                        cursorHistory = []
                         currentQuery = {
                             ...currentQuery,
                             ...next,
@@ -342,15 +354,27 @@ export function contactQueryClient<
                         const currentData = currentState.data
                         if (!currentData?.hasMore || !currentData.nextCursor) return
                         epoch++
+                        cursorHistory.push(currentQuery.cursor)
                         currentQuery = {
                             ...currentQuery,
                             cursor: currentData.nextCursor,
                         }
                         await refetch()
                     },
+                    async prevPage() {
+                        if (disposed || cursorHistory.length === 0) return
+                        epoch++
+                        const prevCursor = cursorHistory.pop()
+                        currentQuery = {
+                            ...currentQuery,
+                            cursor: prevCursor,
+                        }
+                        await refetch()
+                    },
                     async resetPage() {
                         if (disposed) return
                         epoch++
+                        cursorHistory = []
                         currentQuery = {
                             ...currentQuery,
                             cursor: undefined,
@@ -361,6 +385,7 @@ export function contactQueryClient<
                         if (disposed) return
                         disposed = true
                         epoch++
+                        cursorHistory = []
                         activeController?.abort()
                         activeController = null
                         cleanupListeners?.()

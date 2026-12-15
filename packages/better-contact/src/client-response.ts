@@ -24,24 +24,19 @@ export function isContactRequest(url: string | URL, baseURL: string | undefined)
         return false
     }
     const pathname = target.pathname.replace(/\/$/u, '')
-    if (baseURL !== undefined && baseURL !== '') {
+    if (baseURL !== undefined && baseURL.trim() !== '') {
         let base: URL
         try {
-            base = new URL(baseURL, origin)
+            base = new URL(baseURL.trim(), origin)
         } catch {
             return false
         }
         const prefix = base.pathname.replace(/\/$/u, '')
-        const isAbsoluteBase = /^[a-zA-Z][a-zA-Z\d+.-]*:|^\/\//u.test(baseURL)
-        if (isAbsoluteBase || hasOrigin) {
-            return (
-                target.origin === base.origin &&
-                pathname.startsWith(`${prefix}/`) &&
-                contactPath(pathname.slice(prefix.length))
-            )
-        }
-        if (typeof url === 'string' && url.startsWith('//')) return false
-        return pathname.startsWith(`${prefix}/`) && contactPath(pathname.slice(prefix.length))
+        return (
+            target.origin === base.origin &&
+            pathname.startsWith(`${prefix}/`) &&
+            contactPath(pathname.slice(prefix.length))
+        )
     }
     if (target.origin !== origin) return false
     const index = pathname.lastIndexOf('/contact/')

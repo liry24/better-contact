@@ -29,7 +29,7 @@ export async function setup<
         baseURL: 'http://localhost:3000',
         secret: 'test-contact-secret-at-least-thirty-two-characters',
         emailAndPassword: { enabled: true },
-        ...(advanced ? { advanced } : {}),
+        advanced: { disableOriginCheck: false, disableCSRFCheck: false, ...advanced },
         plugins: [
             contact(options),
             {
@@ -55,7 +55,7 @@ export async function setup<
         const response = await auth.handler(
             new Request('http://localhost:3000/api/auth/sign-up/email', {
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers: { 'content-type': 'application/json', origin: 'http://localhost:3000' },
                 body: JSON.stringify({ name, email: `${name}@example.com`, password: 'a-long-contact-password' }),
             }),
         )

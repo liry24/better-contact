@@ -86,6 +86,20 @@ function canonicalValue(value: unknown, seen = new Set<object>()): unknown {
         seen.delete(value)
         return ['a', out]
     }
+    const proto: unknown = Object.getPrototypeOf(value)
+    if (
+        proto !== Object.prototype &&
+        proto !== null &&
+        'toJSON' in value &&
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Non-plain object with toJSON method.
+        typeof (value as { toJSON?: unknown }).toJSON === 'function'
+    ) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Checked callable above.
+        const serialized = (value as { toJSON: () => unknown }).toJSON()
+        const normalized = canonicalValue(serialized, seen)
+        seen.delete(value)
+        return ['j', normalized]
+    }
     const entries: [string, unknown][] = []
     for (const key of Object.keys(value).toSorted()) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Key comes from Object.keys(value) on a non-null object.
@@ -203,6 +217,10 @@ export function createContactSubmitter(
                     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Public overloads enforce exact TInput compatibility with createFn.
                     const response = await createFn({ data: data as never, idempotencyKey: keyForAttempt })
                     if (response.error !== null) {
+                        if (response.error.code === 'CONTACT_IDEMPOTENCY_CONFLICT' && activeKey === keyForAttempt) {
+                            activeKey = null
+                            activeSignature = null
+                        }
                         return { data: null, error: response.error }
                     }
                     if (activeKey === keyForAttempt) {
@@ -287,7 +305,15 @@ export async function mutateContactRecord<TData, D = ContactDefinition>(
             : record.revision
     const retried = await mutateFn({ id: record.id, revision: latestRevision })
     if (retried.error === null) {
-        return { data: retried.data, error: null, conflict: false, latest }
+        let updatedLatest = latest
+        if (retried.data !== null && typeof retried.data === 'object' && 'record' in retried.data) {
+            const retriedRecord = retried.data.record
+            if (retriedRecord !== null && retriedRecord !== undefined) {
+                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Successful mutation responses returning a record match ContactRecord<D>.
+                updatedLatest = retriedRecord as D extends ContactDefinition ? ContactRecord<D> : D
+            }
+        }
+        return { data: retried.data, error: null, conflict: false, latest: updatedLatest }
     }
     return { data: null, error: retried.error, conflict: isConflictError(retried.error), latest }
 }
@@ -295,6 +321,7 @@ export async function mutateContactRecord<TData, D = ContactDefinition>(
 export type ContactBulkItemInput = {
     operation: 'update' | 'transition' | 'delete'
     id: string
+    state?: string | undefined
 }
 
 export type ContactBulkEntryResult<R> =
@@ -319,61 +346,102 @@ export type ContactBulkEntryResult<R> =
 
 export type ContactBulkApplyResult<R> = {
     records: R[]
-    failures: { index: number; id: string; code: string; message: string }[]
     conflictIds: string[]
+    outputFailedIds: string[]
+    failures: { id: string; code: string; message: string }[]
 }
 
 /** Positionally reconciles an ordered `bulk` response into an immutable copy of `records`. */
-export function applyContactBulkResult<R extends { id: string; revision: number }>(
+export function applyContactBulkResult<R extends { id: string; revision: number; state?: string }>(
     records: readonly R[],
     items: readonly ContactBulkItemInput[],
     bulkResult: { results: readonly ContactBulkEntryResult<R>[] },
 ): ContactBulkApplyResult<R> {
+    if (items.length !== bulkResult.results.length) {
+        throw new RangeError(
+            `Bulk items length (${items.length}) does not match bulk results length (${bulkResult.results.length})`,
+        )
+    }
     const next = [...records]
-    const failures: { index: number; id: string; code: string; message: string }[] = []
+    const failures: { id: string; code: string; message: string }[] = []
     const conflictIds: string[] = []
     const conflictSeen = new Set<string>()
-    const count = Math.min(items.length, bulkResult.results.length)
-    for (let i = 0; i < count; i++) {
+    const outputFailedIds: string[] = []
+    const outputFailedSeen = new Set<string>()
+    for (let i = 0; i < items.length; i++) {
         const item = items[i]!
         const entry = bulkResult.results[i]!
         if (entry.status === 'failed') {
-            failures.push({ index: i, id: entry.id, code: entry.error.code, message: entry.error.message })
+            if (entry.id !== item.id) {
+                throw new RangeError(`Bulk failure ID mismatch at index ${i}: expected ${item.id}, got ${entry.id}`)
+            }
+            failures.push({ id: entry.id, code: entry.error.code, message: entry.error.message })
             if (entry.error.code === 'CONTACT_CONFLICT' && !conflictSeen.has(entry.id)) {
                 conflictSeen.add(entry.id)
                 conflictIds.push(entry.id)
             }
             continue
         }
-        if (item.operation === 'delete' || 'deleted' in entry.result) {
+        const result = entry.result
+        if (!('id' in result)) {
+            if (item.operation !== 'delete') {
+                throw new RangeError(
+                    `Bulk result operation mismatch at index ${i}: expected ${item.operation} for ${item.id}, got delete`,
+                )
+            }
             const idx = next.findIndex((row) => row.id === item.id)
             if (idx !== -1) next.splice(idx, 1)
             continue
         }
-        const idx = next.findIndex((row) => row.id === item.id)
-        if (idx === -1) continue
-        if (entry.result.record !== null) {
-            next[idx] = entry.result.record
-        } else {
-            next[idx] = { ...next[idx]!, revision: entry.result.revision }
+        if (item.operation === 'delete') {
+            throw new RangeError(
+                `Bulk result operation mismatch at index ${i}: expected delete for ${item.id}, got mutation`,
+            )
         }
-    }
-    for (let i = count; i < bulkResult.results.length; i++) {
-        const entry = bulkResult.results[i]!
-        if (entry.status === 'failed') {
-            failures.push({ index: i, id: entry.id, code: entry.error.code, message: entry.error.message })
-            if (entry.error.code === 'CONTACT_CONFLICT' && !conflictSeen.has(entry.id)) {
-                conflictSeen.add(entry.id)
-                conflictIds.push(entry.id)
+        if (result.id !== item.id) {
+            throw new RangeError(`Bulk result ID mismatch at index ${i}: expected ${item.id}, got ${result.id}`)
+        }
+        const idx = next.findIndex((row) => row.id === result.id)
+        if (result.record !== null) {
+            if (idx !== -1) next[idx] = result.record
+        } else {
+            if (!outputFailedSeen.has(result.id)) {
+                outputFailedSeen.add(result.id)
+                outputFailedIds.push(result.id)
+            }
+            if (idx !== -1) {
+                next[idx] = {
+                    ...next[idx]!,
+                    ...(item.operation === 'transition' && typeof item.state === 'string' ? { state: item.state } : {}),
+                    revision: result.revision,
+                }
             }
         }
     }
-    return { records: next, failures, conflictIds }
+    return { records: next, conflictIds, outputFailedIds, failures }
 }
 
-type ListFilters<D> = D extends { list: { filters: readonly (infer F extends string)[] } } ? F : string
-type ListOrderBy<D> = D extends { list: { orderBy: readonly (infer O extends string)[] } } ? O | 'id' : string
-type ListSearch<D> = D extends { list: { search: readonly (infer S extends string)[] } } ? S : string
+type IsWideDefinition<D extends ContactDefinition> = string extends keyof D['fields'] ? true : false
+type ListFilters<D extends ContactDefinition> =
+    IsWideDefinition<D> extends true
+        ? string
+        : D extends { list: { filters: readonly (infer F extends string)[] } }
+          ? F
+          : never
+type ListOrderBy<D extends ContactDefinition> =
+    IsWideDefinition<D> extends true
+        ? string
+        : D extends { list: { orderBy: readonly (infer O extends string)[] } }
+          ? O | 'id'
+          : 'id'
+type ListSearch<D extends ContactDefinition> =
+    IsWideDefinition<D> extends true
+        ? string
+        : D extends { list: { search: readonly (infer S extends string)[] } }
+          ? S
+          : never
+type ListCount<D extends ContactDefinition> =
+    IsWideDefinition<D> extends true ? boolean : D extends { list: { count: true } } ? boolean : false
 
 export type ContactFilterMapValue =
     | string
@@ -393,20 +461,22 @@ export type ContactFriendlyListQuery<D extends ContactDefinition = ContactDefini
     cursor?: string | null | undefined
     limit?: number | undefined
     filters?:
-        | readonly ContactFriendlyScopeTerm<ListFilters<D>>[]
-        | Partial<Record<ListFilters<D>, ContactFilterMapValue>>
+        | ([ListFilters<D>] extends [never]
+              ? never
+              : | readonly ContactFriendlyScopeTerm<ListFilters<D>>[]
+                | Partial<Record<ListFilters<D>, ContactFilterMapValue>>)
         | undefined
     orderBy?: { field: ListOrderBy<D>; direction: 'asc' | 'desc' } | undefined
-    search?: { field: ListSearch<D>; term: string } | undefined
-    count?: boolean | undefined
+    search?: ([ListSearch<D>] extends [never] ? never : { field: ListSearch<D>; term: string }) | undefined
+    count?: ListCount<D> | undefined
 }
 
 function isScalarFilterValue(value: unknown): value is string | number | boolean | Date | null {
     return (
         typeof value === 'string' ||
-        typeof value === 'number' ||
+        (typeof value === 'number' && Number.isFinite(value)) ||
         typeof value === 'boolean' ||
-        value instanceof Date ||
+        (value instanceof Date && Number.isFinite(value.getTime())) ||
         value === null
     )
 }
@@ -414,7 +484,8 @@ function isScalarFilterValue(value: unknown): value is string | number | boolean
 function isFilterArrayValue(value: unknown): value is readonly string[] | readonly number[] {
     return (
         Array.isArray(value) &&
-        (value.every((item) => typeof item === 'string') || value.every((item) => typeof item === 'number'))
+        (value.every((item) => typeof item === 'string') ||
+            value.every((item) => typeof item === 'number' && Number.isFinite(item)))
     )
 }
 
@@ -436,6 +507,11 @@ export function buildContactListQuery<D extends ContactDefinition = ContactDefin
         if (Array.isArray(query.filters)) {
             for (const term of query.filters) {
                 if (term === undefined) continue
+                if (Array.isArray(term.value)) {
+                    if (term.value.length === 0 || !isFilterArrayValue(term.value)) continue
+                } else if (!isScalarFilterValue(term.value)) {
+                    continue
+                }
                 normalizedFilters.push({
                     field: term.field,
                     value: term.value,

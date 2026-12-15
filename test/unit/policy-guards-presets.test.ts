@@ -7,6 +7,7 @@ import {
     contactPolicy,
     defineStates,
     hmacAnonymousScope,
+    mergeModelDefaults,
     publicForm,
     scopeIn,
     ticketWorkflow,
@@ -73,6 +74,12 @@ it('validates defineStates, userReference, allowAllScope, and scopeIn', () => {
     expect(() => defineStates([] as unknown as ['a'])).toThrow(/at least one/u)
     expect(() => defineStates(['open', 'open'])).toThrow(/Duplicate/u)
     expect(() => defineStates([''])).toThrow(/non-empty/u)
+    expect(() => defineStates(['__proto__', 'open'])).toThrow(/Unsafe contact state/u)
+    expect(() => defineStates(['constructor'])).toThrow(/Unsafe contact state/u)
+    expect(() => defineStates(['prototype'])).toThrow(/Unsafe contact state/u)
+    expect(() => defineStates(['123'])).toThrow(/Unsafe contact state/u)
+    expect(() => defineStates(['state'])).toThrow(/Unsafe contact state/u)
+    expect(Object.prototype).not.toHaveProperty('default')
 
     expect(userReference()).toEqual({
         fields: { userId: { references: { model: 'user', field: 'id', onDelete: 'set null' } } },
@@ -109,27 +116,54 @@ it('evaluates contactPolicy helpers, role parsing, transitionMap safety, and asy
     expect(contactPolicy.owner('toString')(makeCtx())).toBe(false)
 
     expect(contactPolicy.ownList()(makeCtx({ session: null }))).toBe(false)
+    expect(contactPolicy.ownList()(makeCtx({ session: makeSession('') }))).toBe(false)
     expect(contactPolicy.ownList()(makeCtx())).toEqual({ where: [{ field: 'userId', value: 'user_1' }] })
 
     const staffRole = contactPolicy.role(['moderator', 'admin'])
+    const staffCommaRole = contactPolicy.role(['moderator', 'admin'], { commaSeparated: true })
     expect(staffRole(makeCtx({ session: null }))).toBe(false)
     expect(staffRole(makeCtx({ session: makeSession('u1', { role: 'user' }) }))).toBe(false)
-    expect(staffRole(makeCtx({ session: makeSession('u1', { role: 'user, moderator' }) }))).toBe(true)
+    expect(staffRole(makeCtx({ session: makeSession('u1', { role: 'user, moderator' }) }))).toBe(false)
+    expect(staffCommaRole(makeCtx({ session: makeSession('u1', { role: 'user, moderator' }) }))).toBe(true)
     expect(staffRole(makeCtx({ session: makeSession('u1', { role: ['admin'] }) }))).toBe(true)
     expect(
-        contactPolicy.role('moderator', { roleField: 'roles', commaSeparated: false })(
+        contactPolicy.role('moderator', { roleField: 'roles' })(
             makeCtx({ session: makeSession('u1', { roles: 'user, moderator' }) }),
         ),
     ).toBe(false)
+    expect(
+        contactPolicy.role('moderator', { roleField: 'roles', commaSeparated: true })(
+            makeCtx({ session: makeSession('u1', { roles: 'user, moderator' }) }),
+        ),
+    ).toBe(true)
     expect(() => contactPolicy.role([])).toThrow(/at least one role/u)
+    expect(() => contactPolicy.role('admin', { roleField: '   ' })).toThrow(/role field/u)
+    expect(() => contactPolicy.roleList('admin', { roleField: '   ' })).toThrow(/role field/u)
+    expect(() => contactPolicy.staffOrOwnList('admin', { roleField: '   ' })).toThrow(/role field/u)
 
-    expect(contactPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'user' }) }))).toBe(false)
+    expect(contactPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'user, admin' }) }))).toBe(
+        false,
+    )
+    expect(
+        contactPolicy.roleList('admin', { commaSeparated: true })(
+            makeCtx({ session: makeSession('u1', { role: 'user, admin' }) }),
+        ),
+    ).toBe(allowAllScope)
     expect(contactPolicy.roleList('admin')(makeCtx({ session: makeSession('u1', { role: 'admin' }) }))).toBe(
         allowAllScope,
     )
 
     const staffOrOwn = contactPolicy.staffOrOwnList(['support'])
     expect(staffOrOwn(makeCtx({ session: null }))).toBe(false)
+    expect(staffOrOwn(makeCtx({ session: makeSession('', { role: 'user' }) }))).toBe(false)
+    expect(staffOrOwn(makeCtx({ session: makeSession('u1', { role: 'user, support' }) }))).toEqual({
+        where: [{ field: 'userId', value: 'u1' }],
+    })
+    expect(
+        contactPolicy.staffOrOwnList(['support'], { commaSeparated: true })(
+            makeCtx({ session: makeSession('u1', { role: 'user, support' }) }),
+        ),
+    ).toBe(allowAllScope)
     expect(staffOrOwn(makeCtx({ session: makeSession('u1', { role: 'support' }) }))).toBe(allowAllScope)
     expect(staffOrOwn(makeCtx({ session: makeSession('u1', { role: 'user' }) }))).toEqual({
         where: [{ field: 'userId', value: 'u1' }],
@@ -169,6 +203,11 @@ it('evaluates contactPolicy helpers, role parsing, transitionMap safety, and asy
             makeCtx({ operation: 'transition', record: makeRecord({ state: 'open' }), targetState: 'open' }),
         ),
     ).toBe(true)
+
+    expect(() => (contactPolicy.all as (...args: unknown[]) => unknown)()).toThrow(/at least one policy function/u)
+    expect(() => (contactPolicy.any as (...args: unknown[]) => unknown)()).toThrow(/at least one policy function/u)
+    expect(() => (contactPolicy.all as (...args: unknown[]) => unknown)('bad')).toThrow(/at least one policy function/u)
+    expect(() => (contactPolicy.any as (...args: unknown[]) => unknown)('bad')).toThrow(/at least one policy function/u)
 
     const secondAll = vi.fn<() => boolean>(() => true)
     expect(await contactPolicy.all(() => false, secondAll)(makeCtx())).toBe(false)
@@ -223,6 +262,24 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
     })
     expect(fromExtract).not.toBe(fromCookie)
 
+    const fromExtractSameRaw = await scope({
+        model: 'feedback',
+        headers: new Headers({
+            'x-verified': 'cookie-id',
+            'user-agent': 'vitest',
+        }),
+    })
+    expect(fromExtractSameRaw).not.toBe(fromCookie)
+
+    const cookieSpoofingIp = await scope({
+        model: 'feedback',
+        headers: new Headers({
+            cookie: 'visitor=203.0.113.10',
+            'user-agent': 'vitest',
+        }),
+    })
+    expect(cookieSpoofingIp).not.toBe(fromIp)
+
     const differentModel = await scope({
         model: 'inquiry',
         headers: new Headers({ 'x-verified': 'verified-id', 'user-agent': 'vitest' }),
@@ -231,6 +288,8 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
 
     expect(() => turnstileGuard({ secret: '' })).toThrow(/secret/u)
     expect(() => turnstileGuard({ secret: 'ts-secret', timeoutMs: 0 })).toThrow(/timeoutMs/u)
+    expect(() => turnstileGuard({ secret: 'ts-secret', maxTokenLength: 0 })).toThrow(/maxTokenLength/u)
+    expect(() => turnstileGuard({ secret: 'ts-secret', maxTokenLength: 1.5 })).toThrow(/maxTokenLength/u)
     expect(() => turnstileGuard({ secret: 'ts-secret', ipHeader: '  ' })).toThrow(/ipHeader/u)
 
     const fetchMock = vi.fn<typeof fetch>()
@@ -246,11 +305,24 @@ it('validates and executes hmacAnonymousScope, turnstileGuard, and composeGuards
     await expect(guard(makeCtx({ operation: 'create' }))).resolves.toBeUndefined()
     expect(fetchMock).not.toHaveBeenCalled()
 
-    // Missing token fails closed.
+    // Missing or oversized token fails closed without calling fetch.
     await expect(guard(makeCtx({ operation: 'create', session: null }))).rejects.toMatchObject({
         statusCode: 403,
         body: { code: 'CONTACT_TURNSTILE' },
     })
+    await expect(
+        guard(
+            makeCtx({
+                operation: 'create',
+                session: null,
+                headers: new Headers({ 'x-turnstile-token': 'x'.repeat(2049) }),
+            }),
+        ),
+    ).rejects.toMatchObject({
+        statusCode: 403,
+        body: { code: 'CONTACT_TURNSTILE' },
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
 
     // HTTP failure and success: false fail closed.
     fetchMock.mockResolvedValueOnce(new Response('bad', { status: 502 }))
@@ -330,9 +402,54 @@ it('validates publicForm, userInquiry, and ticketWorkflow preset options', () =>
         fields: { question: { type: 'string' } },
         staffRoles: ['support'],
         editableInStates: ['open'],
+        schema: { fields: { userId: { fieldName: 'author_id' } } },
     })
     expect(inquiry.states).toEqual({ open: { default: true }, answered: {}, closed: {} })
-    expect(inquiry.schema.fields?.userId?.references).toEqual({ model: 'user', field: 'id', onDelete: 'set null' })
+    expect(inquiry.schema.fields?.userId).toEqual({
+        fieldName: 'author_id',
+        references: { model: 'user', field: 'id', onDelete: 'set null' },
+    })
+    expect(inquiry.list).toEqual({ filters: ['state'], orderBy: ['createdAt', 'updatedAt'], count: true })
+
+    expect(() =>
+        userInquiry({
+            fields: { question: { type: 'string' } },
+            editableInStates: ['missing_state'] as unknown as ['open'],
+        }),
+    ).toThrow(/not defined/u)
+
+    const tktDefault = ticketWorkflow({
+        staffRoles: ['support'],
+        fields: { title: { type: 'string' } },
+    })
+    expect(tktDefault.list).toEqual({ filters: ['state', 'userId'], orderBy: ['createdAt', 'updatedAt'], count: true })
+
+    const mergedPresets = mergeModelDefaults(
+        {
+            access: {
+                create: contactPolicy.anyone(),
+                read: contactPolicy.anyone(),
+                list: () => allowAllScope,
+                update: contactPolicy.anyone(),
+                transition: contactPolicy.anyone(),
+                delete: contactPolicy.anyone(),
+            },
+        },
+        {
+            pub: unkeyedForm,
+            inq: userInquiry({ fields: { q: { type: 'string' } } }),
+            tkt: tktDefault,
+        },
+    )
+    expect(mergedPresets.pub.access?.read?.(makeCtx())).toBe(false)
+    expect(mergedPresets.pub.access?.list?.(makeCtx())).toBe(false)
+    expect(mergedPresets.pub.access?.update?.(makeCtx())).toBe(false)
+    expect(mergedPresets.pub.access?.transition?.(makeCtx())).toBe(false)
+    expect(mergedPresets.pub.access?.delete?.(makeCtx())).toBe(false)
+    expect(mergedPresets.inq.access?.update?.(makeCtx())).toBe(false)
+    expect(mergedPresets.inq.access?.transition?.(makeCtx())).toBe(false)
+    expect(mergedPresets.inq.access?.delete?.(makeCtx())).toBe(false)
+    expect(mergedPresets.tkt.access?.delete?.(makeCtx())).toBe(false)
 
     expect(() =>
         ticketWorkflow({

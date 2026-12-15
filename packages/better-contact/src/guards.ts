@@ -1,6 +1,7 @@
 /* oxlint-disable no-await-in-loop -- Guard composition runs guards sequentially in configuration order. */
 import { APIError } from 'better-auth/api'
 
+import { pack } from './canonical'
 import type { ContactAccessContext, ContactAnonymousScopeResolver } from './types'
 
 export type HmacAnonymousScopeOptions = {
@@ -71,21 +72,37 @@ export function hmacAnonymousScope(options: HmacAnonymousScopeOptions): ContactA
     const ipHeader = options.ipHeader?.trim()
     const includeUserAgent = options.includeUserAgent === true
     return async ({ model, headers }) => {
+        let sourceTag: 'extract' | 'cookie' | 'ipHeader' | null = null
         let raw: string | null = null
         if (options.extract) {
             const extracted = await options.extract({ model, headers })
-            if (typeof extracted === 'string' && extracted.length > 0) raw = extracted
+            if (typeof extracted === 'string' && extracted.length > 0) {
+                sourceTag = 'extract'
+                raw = extracted
+            }
         }
         if (raw === null && cookieName) {
-            raw = readCookie(headers.get('cookie'), cookieName)
+            const cookieValue = readCookie(headers.get('cookie'), cookieName)
+            if (cookieValue !== null && cookieValue.length > 0) {
+                sourceTag = 'cookie'
+                raw = cookieValue
+            }
         }
         if (raw === null && ipHeader) {
-            raw = readIpHeader(headers, ipHeader)
+            const ipValue = readIpHeader(headers, ipHeader)
+            if (ipValue !== null && ipValue.length > 0) {
+                sourceTag = 'ipHeader'
+                raw = ipValue
+            }
         }
-        if (raw === null || !raw.length) return null
-        const payload = includeUserAgent
-            ? `v1\0${model}\0${raw}\0ua:${headers.get('user-agent') ?? ''}`
-            : `v1\0${model}\0${raw}`
+        if (sourceTag === null || raw === null || !raw.length) return null
+        const payload = pack([
+            'contact-anon-hmac-v1',
+            model,
+            sourceTag,
+            raw,
+            ...(includeUserAgent ? [headers.get('user-agent') ?? ''] : []),
+        ])
         const signature = await crypto.subtle.sign('HMAC', await getKey(), encoder.encode(payload))
         return [...new Uint8Array(signature)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
     }
@@ -96,6 +113,7 @@ export type TurnstileGuardOptions = {
     header?: string | undefined
     ipHeader?: string | undefined
     timeoutMs?: number | undefined
+    maxTokenLength?: number | undefined
     verifyUrl?: string | undefined
     skipAuthenticated?: boolean | undefined
     fetch?: typeof globalThis.fetch | undefined
@@ -109,6 +127,10 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Contac
     const timeoutMs = options.timeoutMs ?? 5000
     if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
         throw new Error('turnstileGuard timeoutMs must be a positive finite number')
+    }
+    const maxTokenLength = options.maxTokenLength ?? 2048
+    if (typeof maxTokenLength !== 'number' || !Number.isInteger(maxTokenLength) || maxTokenLength < 1) {
+        throw new Error('turnstileGuard maxTokenLength must be a positive integer')
     }
     const header = options.header ?? 'x-turnstile-token'
     if (typeof header !== 'string' || !header.trim()) {
@@ -131,11 +153,11 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Contac
 
     return async (context) => {
         if (skipAuthenticated && context.session !== null) return
-        const token = context.headers.get(header)?.trim()
-        if (!token) {
+        const token = context.headers.get(header)?.trim() ?? ''
+        if (!token || token.length > maxTokenLength) {
             throw APIError.from('FORBIDDEN', {
                 code: 'CONTACT_TURNSTILE',
-                message: 'Human verification token is required',
+                message: !token ? 'Human verification token is required' : 'Human verification failed',
             })
         }
         const params = new URLSearchParams({

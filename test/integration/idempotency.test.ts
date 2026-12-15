@@ -6,7 +6,7 @@ import { APIError } from 'better-auth'
 import { expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contact } from '../../packages/better-contact/src/index'
+import { contact, turnstileGuard } from '../../packages/better-contact/src/index'
 import type { ContactJsonValue } from '../../packages/better-contact/src/index'
 import { setup } from '../utils'
 
@@ -632,6 +632,116 @@ it('normalizes JSON undefined properties for submissionFingerprint equivalence a
                 },
             }),
         ).rejects.toMatchObject({ statusCode: 400, body: { code: 'CONTACT_FIELDS' } })
+    } finally {
+        app.close()
+    }
+})
+
+it('prevents idempotency key existence oracle on missing fields, mismatches, and denied replays under anonymous guard', async () => {
+    let allowReplay = true
+    let guardCount = 0
+    const app = await setup({
+        guard: async (ctx) => {
+            guardCount++
+            await turnstileGuard({
+                secret: 'oracle-test-secret',
+                fetch: async (_url, init) => {
+                    const params = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams()
+                    return Response.json({ success: params.get('response') === 'valid-token' })
+                },
+            })(ctx)
+        },
+        models: {
+            report: {
+                fields: {
+                    message: { type: 'string', validate: z.string().min(1) },
+                },
+                states: { open: { default: true } },
+                access: { create: () => true },
+                idempotency: {
+                    anonymousScope: ({ headers }) => headers.get('x-nat') ?? null,
+                    replay: () => allowReplay,
+                },
+            },
+        },
+    })
+    try {
+        const existingKey = key()
+        const unknownKey = key()
+        const sharedNatHeaders = new Headers({ 'x-nat': 'shared-nat-1' })
+        const authedNatHeaders = new Headers({ 'x-nat': 'shared-nat-1', 'x-turnstile-token': 'valid-token' })
+
+        const created = await app.auth.api.createContact({
+            headers: authedNatHeaders,
+            body: { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+        })
+        expect(guardCount).toBe(1)
+
+        // 1. Empty payload fails validation identically (400 CONTACT_VALIDATION) for both existing and unknown keys.
+        const emptyExisting = await app.request(
+            'create',
+            { model: 'report', data: {}, idempotencyKey: existingKey },
+            sharedNatHeaders,
+        )
+        const emptyUnknown = await app.request(
+            'create',
+            { model: 'report', data: {}, idempotencyKey: unknownKey },
+            sharedNatHeaders,
+        )
+        expect(emptyExisting.status).toBe(400)
+        expect(emptyUnknown.status).toBe(400)
+        expect(guardCount).toBe(1)
+
+        // 2. Dummy valid payload without Turnstile token runs guard and fails 403 CONTACT_TURNSTILE for both keys.
+        const dummyExisting = await app.request(
+            'create',
+            { model: 'report', data: { message: 'probe' }, idempotencyKey: existingKey },
+            sharedNatHeaders,
+        )
+        const dummyUnknown = await app.request(
+            'create',
+            { model: 'report', data: { message: 'probe' }, idempotencyKey: unknownKey },
+            sharedNatHeaders,
+        )
+        expect(dummyExisting.status).toBe(403)
+        expect(dummyUnknown.status).toBe(403)
+        expect((await dummyExisting.json()).code).toBe('CONTACT_TURNSTILE')
+        expect((await dummyUnknown.json()).code).toBe('CONTACT_TURNSTILE')
+
+        // 3. Denied replay without Turnstile token also runs guard and fails 403 (not 404).
+        allowReplay = false
+        const deniedNoToken = await app.request(
+            'create',
+            { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+            sharedNatHeaders,
+        )
+        expect(deniedNoToken.status).toBe(403)
+        expect((await deniedNoToken.json()).code).toBe('CONTACT_TURNSTILE')
+
+        // With valid Turnstile token, denied replay returns 404 and mismatch returns 409.
+        const deniedWithToken = await app.request(
+            'create',
+            { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+            authedNatHeaders,
+        )
+        expect(deniedWithToken.status).toBe(404)
+
+        allowReplay = true
+        const mismatchWithToken = await app.request(
+            'create',
+            { model: 'report', data: { message: 'probe' }, idempotencyKey: existingKey },
+            authedNatHeaders,
+        )
+        expect(mismatchWithToken.status).toBe(409)
+
+        // 4. Legitimate exact replay still succeeds without Turnstile token.
+        const countBeforeReplay = guardCount
+        const replayed = await app.auth.api.createContact({
+            headers: sharedNatHeaders,
+            body: { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+        })
+        expect(replayed).toEqual({ model: 'report', id: created.id, accepted: true, replayed: true })
+        expect(guardCount).toBe(countBeforeReplay)
     } finally {
         app.close()
     }

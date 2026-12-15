@@ -1,5 +1,6 @@
 import type { ContactStaffListPolicyOptions } from './policy'
 import { contactPolicy } from './policy'
+import { validateStateKey } from './schema'
 import type {
     ContactAnonymousScopeResolver,
     ContactChanges,
@@ -7,6 +8,7 @@ import type {
     ContactDefinition,
     ContactFields,
     ContactHookContext,
+    ContactListPolicy,
     ContactModel,
     ContactModelContext,
     ContactOperation,
@@ -33,11 +35,17 @@ export function defineStates<const Keys extends readonly [string, ...string[]]>(
         if (typeof key !== 'string' || !key.length) {
             throw new Error('defineStates requires non-empty string state keys')
         }
+        validateStateKey(key)
         if (seen.has(key)) {
             throw new Error(`Duplicate state key in defineStates: ${key}`)
         }
         seen.add(key)
-        result[key] = i === 0 ? { default: true } : {}
+        Object.defineProperty(result, key, {
+            value: i === 0 ? { default: true } : {},
+            enumerable: true,
+            configurable: true,
+            writable: true,
+        })
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every key in Keys is populated above.
     return result as DefinedStates<Keys>
@@ -67,12 +75,39 @@ type DefaultPublicFormStates = DefinedStates<readonly ['received']>
 type DefaultInquiryStates = DefinedStates<readonly ['open', 'answered', 'closed']>
 type DefaultTicketStates = DefinedStates<readonly ['open', 'in_progress', 'resolved', 'closed']>
 
+const denyPolicy: ContactPolicy = () => false
+const denyListPolicy: ContactListPolicy = () => false
+
+const defaultUserInquiryList = {
+    filters: ['state'],
+    orderBy: ['createdAt', 'updatedAt'],
+    count: true,
+} as const
+
+const defaultTicketWorkflowList = {
+    filters: ['state', 'userId'],
+    orderBy: ['createdAt', 'updatedAt'],
+    count: true,
+} as const
+
 type PresetDefinition<F extends ContactFields, S> = {
     fields: F
     states: { [T in keyof S & string]: { default?: boolean | undefined } }
 }
 
-type PresetEffectiveStates<S, Default> = [S] extends [never] ? Default : undefined extends S ? Default : S
+type HasExplicitPresetStates<S> = [S] extends [never]
+    ? false
+    : unknown extends S
+      ? false
+      : [keyof S] extends [never]
+        ? false
+        : Record<string, unknown> extends S
+          ? false
+          : [S[keyof S]] extends [never]
+            ? false
+            : true
+
+type PresetEffectiveStates<S, Default> = HasExplicitPresetStates<S> extends true ? S : Default
 
 type IsPresetIdempotencyFalse<I> = [I] extends [never]
     ? false
@@ -83,6 +118,25 @@ type IsPresetIdempotencyFalse<I> = [I] extends [never]
         : false
 
 type PresetHasList<L> = [L] extends [never] ? false : undefined extends L ? false : true
+
+type PresetDefined<T> = {
+    [K in keyof T as undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : K]: Exclude<
+        T[K],
+        undefined
+    >
+}
+
+type PresetMergeObjects<A, B> = {
+    [P in keyof A | keyof B]: P extends keyof B ? B[P] : P extends keyof A ? A[P] : never
+}
+
+type PresetMergedList<Default, Override> = [Override] extends [never]
+    ? Default
+    : undefined extends Override
+      ? [Exclude<Override, undefined>] extends [never]
+          ? Default
+          : PresetMergeObjects<Default, PresetDefined<Exclude<Override, undefined>>>
+      : PresetMergeObjects<Default, PresetDefined<Override>>
 
 type PresetAccess<D extends ContactDefinition> = {
     [O in ContactOperation]?:
@@ -106,13 +160,20 @@ type PresetHook<D extends ContactDefinition, O extends ContactOperation> = (
     },
 ) => void | Promise<void>
 
+type PresetStateHooks<D extends ContactDefinition> = {
+    beforeEnter?: PresetHook<D, 'create' | 'transition'> | undefined
+    afterEnter?: PresetHook<D, 'create' | 'transition'> | undefined
+    beforeLeave?: PresetHook<D, 'transition'> | undefined
+    afterLeave?: PresetHook<D, 'transition'> | undefined
+}
+
 type PresetHooks<D extends ContactDefinition> = {
     [O in ContactOperation]?:
         | { before?: PresetHook<D, O> | undefined; after?: PresetHook<D, O> | undefined }
         | undefined
 }
 
-type PresetBaseListField = 'id' | 'userId' | 'state' | 'createdAt' | 'updatedAt'
+type PresetBaseListField = 'id' | 'userId' | 'state' | 'revision' | 'createdAt' | 'updatedAt'
 type PresetListField<F extends ContactFields> = (keyof F & string) | PresetBaseListField
 type PresetListConfig<Field extends string = string> = {
     filters?: readonly Field[] | undefined
@@ -123,7 +184,14 @@ type PresetListConfig<Field extends string = string> = {
 
 type PresetSharedOptions<F extends ContactFields, S, D extends ContactDefinition, L> = {
     fields: F
-    states?: S | undefined
+    states?:
+        | {
+              [T in keyof S]: {
+                  default?: boolean | undefined
+                  hooks?: PresetStateHooks<D> | undefined
+              }
+          }
+        | undefined
     schema?: ContactModel['schema'] | undefined
     list?: L | undefined
     validate?: ContactModel['validate'] | undefined
@@ -142,26 +210,41 @@ function mergeAccess(
     }
 }
 
+function mergePresetList<Default extends Record<string, unknown>, Override>(
+    defaults: Default,
+    override?: Override,
+): PresetMergedList<Default, Override> {
+    if (!override || typeof override !== 'object') {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Default list object matches PresetMergedList when override is omitted.
+        return { ...defaults } as unknown as PresetMergedList<Default, Override>
+    }
+    const cleaned = Object.fromEntries(Object.entries(override).filter(([, value]) => value !== undefined))
+    return { ...defaults, ...cleaned }
+}
+
 function mergeUserSchema(
     onUserDelete: UserDeleteAction | undefined,
     schema?: ContactModel['schema'],
 ): NonNullable<ContactModel['schema']> {
     const base = userReference(onUserDelete ?? 'set null')
     if (!schema) return base
+    const mergedUserId =
+        schema.fields?.userId !== undefined ? { ...base.fields?.userId, ...schema.fields.userId } : base.fields?.userId
     return {
         ...(schema.modelName !== undefined ? { modelName: schema.modelName } : {}),
         fields: {
             ...base.fields,
             ...schema.fields,
+            ...(mergedUserId !== undefined ? { userId: mergedUserId } : {}),
         },
     }
 }
 
 export type PublicFormOptions<
     F extends ContactFields = ContactFields,
-    S extends ContactModel['states'] | undefined = undefined,
+    S extends Record<string, unknown> = Record<string, never>,
     I extends false | undefined = undefined,
-    L extends PresetListConfig<PresetListField<NoInfer<F>> | (string & {})> | undefined = undefined,
+    L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 > = PresetSharedOptions<
     F,
     S,
@@ -188,14 +271,14 @@ export type PublicFormOptions<
 /** Preset for unauthenticated/public submission forms requiring explicit idempotency or rate-limit protection. */
 export function publicForm<
     const F extends ContactFields,
-    const S extends ContactModel['states'] | undefined = undefined,
+    const S extends Record<string, unknown> = Record<string, never>,
     const I extends false | undefined = undefined,
-    const L extends PresetListConfig<PresetListField<NoInfer<F>> | (string & {})> | undefined = undefined,
+    const L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 >(
     options: PublicFormOptions<F, S, I, L>,
 ): {
     fields: F
-    states: PresetEffectiveStates<S, DefaultPublicFormStates>
+    states: PresetEffectiveStates<NoInfer<S>, DefaultPublicFormStates>
     access: ContactModel['access']
     schema?: ContactModel['schema'] | undefined
     validate?: ContactModel['validate'] | undefined
@@ -209,7 +292,7 @@ export function publicForm<
               replay?: ContactPolicy | undefined
           }
       }) &
-    (PresetHasList<L> extends true ? { list: L } : {}) {
+    (PresetHasList<NoInfer<L>> extends true ? { list: NoInfer<L> } : {}) {
     const hasIdempotencyFalse = options.idempotency === false
     const hasAnonymousScope = options.anonymousScope !== undefined
     if (hasIdempotencyFalse && hasAnonymousScope) {
@@ -235,11 +318,19 @@ export function publicForm<
               anonymousScope: options.anonymousScope!,
               ...(options.replay !== undefined ? { replay: options.replay } : {}),
           }
+    const baseAccess: NonNullable<ContactModel['access']> = {
+        create: contactPolicy.anyone(),
+        read: denyPolicy,
+        list: denyListPolicy,
+        update: denyPolicy,
+        transition: denyPolicy,
+        delete: denyPolicy,
+    }
     const result = {
         fields: options.fields,
         states,
         idempotency,
-        access: mergeAccess({ create: contactPolicy.anyone() }, options.access),
+        access: mergeAccess(baseAccess, options.access),
         ...(options.schema !== undefined ? { schema: options.schema } : {}),
         ...(options.list !== undefined ? { list: options.list } : {}),
         ...(options.validate !== undefined ? { validate: options.validate } : {}),
@@ -253,9 +344,9 @@ export function publicForm<
 
 export type UserInquiryOptions<
     F extends ContactFields = ContactFields,
-    S extends ContactModel['states'] | undefined = undefined,
+    S extends Record<string, unknown> = Record<string, never>,
     I extends ContactModel['idempotency'] | undefined = undefined,
-    L extends PresetListConfig<PresetListField<NoInfer<F>> | (string & {})> | undefined = undefined,
+    L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 > = PresetSharedOptions<
     F,
     S,
@@ -274,24 +365,32 @@ export type UserInquiryOptions<
 /** Preset for authenticated user inquiries with optional staff moderation and state-gated owner edits. */
 export function userInquiry<
     const F extends ContactFields,
-    const S extends ContactModel['states'] | undefined = undefined,
+    const S extends Record<string, unknown> = Record<string, never>,
     const I extends ContactModel['idempotency'] | undefined = undefined,
-    const L extends PresetListConfig<PresetListField<NoInfer<F>> | (string & {})> | undefined = undefined,
+    const L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 >(
     options: UserInquiryOptions<F, S, I, L>,
 ): {
     fields: F
-    states: PresetEffectiveStates<S, DefaultInquiryStates>
+    states: PresetEffectiveStates<NoInfer<S>, DefaultInquiryStates>
     schema: NonNullable<ContactModel['schema']>
+    list: PresetMergedList<typeof defaultUserInquiryList, NoInfer<L>>
     access: ContactModel['access']
     validate?: ContactModel['validate'] | undefined
     hooks?: ContactModel['hooks'] | undefined
     rateLimitScope?: ContactAnonymousScopeResolver | undefined
-} & (IsPresetIdempotencyFalse<I> extends true ? { idempotency: false } : { idempotency?: I | undefined }) &
-    (PresetHasList<L> extends true ? { list: L } : {}) {
+} & (IsPresetIdempotencyFalse<I> extends true ? { idempotency: false } : { idempotency?: I | undefined }) {
     const ownerField = options.ownerField ?? options.roleOptions?.ownerField ?? 'userId'
     const owner = contactPolicy.owner(ownerField)
     const staff = options.staffRoles !== undefined ? contactPolicy.role(options.staffRoles, options.roleOptions) : null
+    const states = options.states ?? defineStates(['open', 'answered', 'closed'])
+    if (options.editableInStates !== undefined) {
+        for (const state of options.editableInStates) {
+            if (!Object.hasOwn(states, state)) {
+                throw new Error(`userInquiry editableInStates state is not defined: ${state}`)
+            }
+        }
+    }
     const ownerEditable =
         options.editableInStates !== undefined
             ? contactPolicy.all(owner, contactPolicy.whenState(options.editableInStates))
@@ -303,24 +402,25 @@ export function userInquiry<
         list: staff
             ? contactPolicy.staffOrOwnList(options.staffRoles!, { ...options.roleOptions, ownerField })
             : contactPolicy.ownList(ownerField),
-        ...(staff && ownerEditable
-            ? { update: contactPolicy.any(staff, ownerEditable) }
-            : staff
-              ? { update: staff }
-              : ownerEditable
-                ? { update: ownerEditable }
-                : {}),
-        ...(staff ? { transition: staff } : {}),
+        update:
+            staff && ownerEditable
+                ? contactPolicy.any(staff, ownerEditable)
+                : staff
+                  ? staff
+                  : ownerEditable
+                    ? ownerEditable
+                    : denyPolicy,
+        transition: staff ?? denyPolicy,
+        delete: denyPolicy,
     }
 
-    const states = options.states ?? defineStates(['open', 'answered', 'closed'])
     const result = {
         fields: options.fields,
         states,
         schema: mergeUserSchema(options.onUserDelete, options.schema),
+        list: mergePresetList(defaultUserInquiryList, options.list),
         access: mergeAccess(baseAccess, options.access),
         ...(options.idempotency !== undefined ? { idempotency: options.idempotency } : {}),
-        ...(options.list !== undefined ? { list: options.list } : {}),
         ...(options.validate !== undefined ? { validate: options.validate } : {}),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Contravariant hook context narrows identically per model.
         ...(options.hooks !== undefined ? { hooks: options.hooks as ContactModel['hooks'] } : {}),
@@ -332,9 +432,9 @@ export function userInquiry<
 
 export type TicketWorkflowOptions<
     F extends ContactFields = ContactFields,
-    S extends ContactModel['states'] | undefined = undefined,
+    S extends Record<string, unknown> = Record<string, never>,
     I extends ContactModel['idempotency'] | undefined = undefined,
-    L extends PresetListConfig<PresetListField<NoInfer<F>> | (string & {})> | undefined = undefined,
+    L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 > = PresetSharedOptions<
     F,
     S,
@@ -362,21 +462,21 @@ export type TicketWorkflowOptions<
 /** Preset for staff-triaged support workflows with optional transition map and admin-only delete. */
 export function ticketWorkflow<
     const F extends ContactFields,
-    const S extends ContactModel['states'] | undefined = undefined,
+    const S extends Record<string, unknown> = Record<string, never>,
     const I extends ContactModel['idempotency'] | undefined = undefined,
-    const L extends PresetListConfig<PresetListField<NoInfer<F>> | (string & {})> | undefined = undefined,
+    const L extends PresetListConfig<PresetListField<NoInfer<F>>> | undefined = undefined,
 >(
     options: TicketWorkflowOptions<F, S, I, L>,
 ): {
     fields: F
-    states: PresetEffectiveStates<S, DefaultTicketStates>
+    states: PresetEffectiveStates<NoInfer<S>, DefaultTicketStates>
     schema: NonNullable<ContactModel['schema']>
+    list: PresetMergedList<typeof defaultTicketWorkflowList, NoInfer<L>>
     access: ContactModel['access']
     validate?: ContactModel['validate'] | undefined
     hooks?: ContactModel['hooks'] | undefined
     rateLimitScope?: ContactAnonymousScopeResolver | undefined
-} & (IsPresetIdempotencyFalse<I> extends true ? { idempotency: false } : { idempotency?: I | undefined }) &
-    (PresetHasList<L> extends true ? { list: L } : {}) {
+} & (IsPresetIdempotencyFalse<I> extends true ? { idempotency: false } : { idempotency?: I | undefined }) {
     const ownerField = options.ownerField ?? options.roleOptions?.ownerField ?? 'userId'
     const staff = contactPolicy.role(options.staffRoles, options.roleOptions)
     const owner = contactPolicy.owner(ownerField)
@@ -410,18 +510,17 @@ export function ticketWorkflow<
         list: contactPolicy.staffOrOwnList(options.staffRoles, { ...options.roleOptions, ownerField }),
         update: staff,
         transition: transitionPolicy,
-        ...(options.adminRoles !== undefined
-            ? { delete: contactPolicy.role(options.adminRoles, options.roleOptions) }
-            : {}),
+        delete:
+            options.adminRoles !== undefined ? contactPolicy.role(options.adminRoles, options.roleOptions) : denyPolicy,
     }
 
     const result = {
         fields: options.fields,
         states,
         schema: mergeUserSchema(options.onUserDelete, options.schema),
+        list: mergePresetList(defaultTicketWorkflowList, options.list),
         access: mergeAccess(baseAccess, options.access),
         ...(options.idempotency !== undefined ? { idempotency: options.idempotency } : {}),
-        ...(options.list !== undefined ? { list: options.list } : {}),
         ...(options.validate !== undefined ? { validate: options.validate } : {}),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Contravariant hook context narrows identically per model.
         ...(options.hooks !== undefined ? { hooks: options.hooks as ContactModel['hooks'] } : {}),

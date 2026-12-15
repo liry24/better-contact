@@ -109,10 +109,116 @@ function isStandardSchema(value: unknown): value is StandardSchemaV1 {
     )
 }
 
-export function mergeModelDefaults(
-    defaults: ContactModelDefaults | undefined,
-    models: Record<string, Omit<ContactModel, 'states'> & { states?: ContactModel['states'] }>,
-): ContactModels {
+export type ContactModelInput = Omit<ContactModel, 'states'> & { states?: ContactModel['states'] | undefined }
+
+type DefinedProperties<T> = {
+    [K in keyof T as undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : K]: Exclude<
+        T[K],
+        undefined
+    >
+}
+
+type MergeCleanObjects<A, B> = Omit<DefinedProperties<A>, keyof DefinedProperties<B>> & DefinedProperties<B>
+
+type MergeModelStates<Model, Defaults> = 'states' extends keyof Model
+    ? [Exclude<Model['states'], undefined>] extends [never]
+        ? [NonNullable<Defaults>] extends [never]
+            ? ContactModel['states']
+            : 'states' extends keyof NonNullable<Defaults>
+              ? [Exclude<NonNullable<Defaults>['states'], undefined>] extends [never]
+                  ? ContactModel['states']
+                  : Exclude<NonNullable<Defaults>['states'], undefined>
+              : ContactModel['states']
+        : Exclude<Model['states'], undefined>
+    : [NonNullable<Defaults>] extends [never]
+      ? ContactModel['states']
+      : 'states' extends keyof NonNullable<Defaults>
+        ? [Exclude<NonNullable<Defaults>['states'], undefined>] extends [never]
+            ? ContactModel['states']
+            : Exclude<NonNullable<Defaults>['states'], undefined>
+        : ContactModel['states']
+
+type MergeModelIdempotency<Model, Defaults> = 'idempotency' extends keyof Model
+    ? [Exclude<Model['idempotency'], undefined>] extends [never]
+        ? [NonNullable<Defaults>] extends [never]
+            ? undefined
+            : 'idempotency' extends keyof NonNullable<Defaults>
+              ? NonNullable<Defaults>['idempotency']
+              : undefined
+        : Exclude<Model['idempotency'], undefined>
+    : [NonNullable<Defaults>] extends [never]
+      ? undefined
+      : 'idempotency' extends keyof NonNullable<Defaults>
+        ? NonNullable<Defaults>['idempotency']
+        : undefined
+
+type MergeModelList<Model, Defaults> = 'list' extends keyof Model
+    ? [Exclude<Model['list'], undefined>] extends [never]
+        ? [NonNullable<Defaults>] extends [never]
+            ? undefined
+            : 'list' extends keyof NonNullable<Defaults>
+              ? Exclude<NonNullable<Defaults>['list'], undefined> extends object
+                  ? DefinedProperties<Exclude<NonNullable<Defaults>['list'], undefined>>
+                  : undefined
+              : undefined
+        : [NonNullable<Defaults>] extends [never]
+          ? Exclude<Model['list'], undefined> extends object
+              ? DefinedProperties<Exclude<Model['list'], undefined>>
+              : undefined
+          : 'list' extends keyof NonNullable<Defaults>
+            ? [Exclude<NonNullable<Defaults>['list'], undefined>] extends [never]
+                ? Exclude<Model['list'], undefined> extends object
+                    ? DefinedProperties<Exclude<Model['list'], undefined>>
+                    : undefined
+                : Exclude<NonNullable<Defaults>['list'], undefined> extends object
+                  ? Exclude<Model['list'], undefined> extends object
+                      ? MergeCleanObjects<
+                            Exclude<NonNullable<Defaults>['list'], undefined>,
+                            Exclude<Model['list'], undefined>
+                        >
+                      : undefined
+                  : undefined
+            : Exclude<Model['list'], undefined> extends object
+              ? DefinedProperties<Exclude<Model['list'], undefined>>
+              : undefined
+    : [NonNullable<Defaults>] extends [never]
+      ? undefined
+      : 'list' extends keyof NonNullable<Defaults>
+        ? Exclude<NonNullable<Defaults>['list'], undefined> extends object
+            ? DefinedProperties<Exclude<NonNullable<Defaults>['list'], undefined>>
+            : undefined
+        : undefined
+
+type MergedContactModel<Model extends ContactModelInput, Defaults extends ContactModelDefaults | undefined> = Omit<
+    Model,
+    'states' | 'idempotency' | 'list' | 'schema' | 'rateLimitScope' | 'access' | 'hooks'
+> & {
+    states: MergeModelStates<Model, Defaults>
+    schema?: ContactModel['schema'] | undefined
+    rateLimitScope?: ContactModel['rateLimitScope'] | undefined
+    access?: ContactModel['access'] | undefined
+    hooks?: ContactModel['hooks'] | undefined
+} & ([MergeModelIdempotency<Model, Defaults>] extends [never]
+        ? { idempotency?: ContactModel['idempotency'] | undefined }
+        : undefined extends MergeModelIdempotency<Model, Defaults>
+          ? { idempotency?: ContactModel['idempotency'] | undefined }
+          : { idempotency: MergeModelIdempotency<Model, Defaults> }) &
+    ([MergeModelList<Model, Defaults>] extends [never]
+        ? { list?: ContactModel['list'] | undefined }
+        : undefined extends MergeModelList<Model, Defaults>
+          ? { list?: Exclude<MergeModelList<Model, Defaults>, undefined> | undefined }
+          : { list: MergeModelList<Model, Defaults> })
+
+const cleanList = (value: ContactModel['list']): ContactModel['list'] =>
+    value
+        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Filtered entries belong to ContactModel['list'].
+          (Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as ContactModel['list'])
+        : undefined
+
+export function mergeModelDefaults<
+    const D extends ContactModelDefaults | undefined,
+    const M extends Record<string, ContactModelInput>,
+>(defaults: D, models: M): { [K in keyof M]: MergedContactModel<M[K], D> } {
     if (defaults !== undefined) {
         if (!object(defaults)) throw new Error('Unsupported contact defaults configuration')
         if (defaults.schema !== undefined) {
@@ -163,9 +269,11 @@ export function mergeModelDefaults(
         const list =
             defaults?.list !== undefined
                 ? model.list !== undefined
-                    ? { ...defaults.list, ...model.list }
-                    : { ...defaults.list }
-                : model.list
+                    ? { ...cleanList(defaults.list), ...cleanList(model.list) }
+                    : cleanList(defaults.list)
+                : model.list !== undefined
+                  ? cleanList(model.list)
+                  : undefined
         const access =
             defaults?.access !== undefined
                 ? model.access !== undefined
@@ -200,7 +308,8 @@ export function mergeModelDefaults(
             ...(hooks !== undefined ? { hooks } : {}),
         }
     }
-    return merged
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Every model entry is populated with merged defaults above.
+    return merged as unknown as { [K in keyof M]: MergedContactModel<M[K], D> }
 }
 
 export function buildSchema(models: ContactModels) {
@@ -247,9 +356,7 @@ export function buildSchema(models: ContactModels) {
         if (!states.length) throw new Error(`Contact ${model} requires at least one state`)
         if (states.filter(([, value]) => value.default === true).length !== 1)
             throw new Error(`Contact ${model} requires exactly one default state`)
-        for (const [key] of states)
-            if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(key) || reserved.has(key.toLowerCase()))
-                throw new Error(`Unsafe contact state: ${key}`)
+        for (const [key] of states) validateStateKey(key)
         if (definition.validate !== undefined && !isStandardSchema(definition.validate))
             throw new Error(`Unsupported contact validate configuration: ${model}`)
         const modelName = definition.schema?.modelName ?? tableName(model)
@@ -331,6 +438,12 @@ export function buildSchema(models: ContactModels) {
             throw new Error(`Unsupported contact rateLimitScope configuration: ${model}`)
     }
     return schema
+}
+
+export function validateStateKey(key: string): string {
+    if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/u.test(key) || reserved.has(key.toLowerCase()))
+        throw new Error(`Unsafe contact state: ${key}`)
+    return key
 }
 
 export function object(value: unknown): value is Record<string, unknown> {
@@ -458,13 +571,33 @@ export function checkSize(value: unknown, maxBytes: number) {
     fail('SIZE', 'Contact submission is not serializable or exceeds the size limit')
 }
 
+export async function validateOmittedFields(fields: ContactFields, keys: readonly string[]) {
+    for (const key of keys) {
+        const field = fields[key]
+        if (!field) continue
+        const inputValidator = field.validate ?? field.validator?.input
+        let value: unknown = undefined
+        if (inputValidator) {
+            try {
+                const validated = await inputValidator['~standard'].validate(undefined)
+                if (validated.issues) fail('VALIDATION', 'Contact field validation failed')
+                value = validated.value
+            } catch {
+                fail('VALIDATION', 'Contact field validation failed')
+            }
+        }
+        value = normalizeFieldValue(field, value)
+        if (!storageValue(field, value)) fail('FIELDS', 'Contact value is incompatible with its native storage type')
+    }
+}
+
 export async function prepare(
     fields: ContactFields,
     input: unknown,
     mode: 'create' | 'update',
     managed: boolean,
     maxBytes: number,
-    defaults?: { keys: string[]; replay?: boolean },
+    defaults?: { keys: string[]; replay?: boolean; deferredValidationKeys?: string[] },
 ) {
     if (!object(input) || Reflect.ownKeys(input).length !== Object.keys(input).length)
         fail('FIELDS', 'Expected contact fields')
@@ -476,8 +609,6 @@ export async function prepare(
     for (const [key, field] of Object.entries(fields)) {
         if (mode === 'update' && !Object.hasOwn(input, key) && !field.onUpdate) continue
         let value = input[key]
-        // A replay only validates submitted values: no factories or omitted-value validators run again.
-        if (defaults?.replay && value === undefined) continue
         if (mode === 'create' && field.resolve !== undefined && value === undefined) continue
         // Native defaults/onUpdate are materialized once so policies see the exact proposed values.
         // Passing them explicitly prevents the adapter from running their factories a second time.
@@ -496,6 +627,18 @@ export async function prepare(
             generated = true
         }
         const inputValidator = field.validate ?? field.validator?.input
+        // Defer optional-on-replay input validators (e.g. z.default factories) unless the key mismatches below.
+        if (
+            defaults?.replay &&
+            defaults.deferredValidationKeys &&
+            mode === 'create' &&
+            value === undefined &&
+            inputValidator &&
+            !(value == null && field.required === false)
+        ) {
+            defaults.deferredValidationKeys.push(key)
+            continue
+        }
         if (!generated && inputValidator && !(value == null && field.required === false)) {
             try {
                 const validated = await inputValidator['~standard'].validate(value)
@@ -529,10 +672,11 @@ export async function present(fields: ContactFields, row: StoredRecord) {
         if (field.validator?.output) {
             try {
                 const validated = await field.validator.output['~standard'].validate(value)
-                if (validated.issues) fail('OUTPUT', 'Stored contact field failed output validation')
+                if (validated.issues)
+                    fail('OUTPUT', 'Stored contact field failed output validation', 'INTERNAL_SERVER_ERROR')
                 value = validated.value
             } catch {
-                fail('OUTPUT', 'Stored contact field failed output validation')
+                fail('OUTPUT', 'Stored contact field failed output validation', 'INTERNAL_SERVER_ERROR')
             }
         }
         output[key] = value

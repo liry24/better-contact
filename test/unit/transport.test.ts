@@ -252,9 +252,13 @@ it('exports contactDateHeader, emits CORS diagnostics on missing headers, and ha
     expect(isContactRequest('/custom/contact/list', '')).toBe(true)
     expect(isContactRequest('/api/auth/contact/feedback/create/', undefined)).toBe(true)
 
-    // SSR with relative baseURL accepts server-resolved localhost URLs and rejects protocol-relative URLs.
-    expect(isContactRequest('http://localhost:3000/auth/contact/feedback/list', '/auth')).toBe(true)
-    expect(isContactRequest('http://localhost:3000/api/auth/contact/create', '/api/auth')).toBe(true)
+    // SSR with relative baseURL matches relative requests and rejects external or mismatched origins.
+    expect(isContactRequest('/auth/contact/feedback/list', '/auth')).toBe(true)
+    expect(isContactRequest('/api/auth/contact/create', '/api/auth')).toBe(true)
+    expect(isContactRequest('http://localhost:3000/auth/contact/feedback/list', '/auth')).toBe(false)
+    expect(isContactRequest('https://evil.example/api/auth/contact/read', '/api/auth')).toBe(false)
+    expect(isContactRequest('https://evil.example/contact/read', '/')).toBe(false)
+    expect(isContactRequest('https://evil.example/auth/contact/read', ' http://localhost:3000/auth')).toBe(false)
     expect(isContactRequest('//evil.test/auth/contact/create', '/auth')).toBe(false)
 
     // Browser origin rejects cross-origin targets even with relative baseURL or omitted baseURL.

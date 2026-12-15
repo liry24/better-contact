@@ -87,6 +87,10 @@ it('buildContactListQuery normalizes flat filter maps, wildcard search terms, cu
             filters: [
                 { field: 'state', operator: undefined, value: 'open' },
                 { field: 'score', operator: 'gte', value: 3 },
+                { field: 'state', operator: 'in', value: [] },
+                { field: 'score', operator: 'eq', value: Number.NaN },
+                { field: 'createdAt', operator: 'gte', value: new Date('invalid') },
+                { field: 'score', operator: 'in', value: [1, Number.NaN] },
             ],
         }),
     ).toEqual({
@@ -94,5 +98,19 @@ it('buildContactListQuery normalizes flat filter maps, wildcard search terms, cu
             { field: 'state', value: 'open' },
             { field: 'score', operator: 'gte', value: 3 },
         ],
+    })
+
+    expect(
+        buildContactListQuery({
+            filters: {
+                nanScore: Number.NaN,
+                infScore: Number.POSITIVE_INFINITY,
+                badDate: new Date('invalid'),
+                badArr: [1, Number.NaN],
+                valid: 'ok',
+            },
+        }),
+    ).toEqual({
+        filters: [{ field: 'valid', value: 'ok' }],
     })
 })

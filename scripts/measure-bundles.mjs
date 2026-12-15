@@ -1,6 +1,7 @@
 // Adapted from liria24/insight-ts/packages/insight-ts/scripts/measure-bundles.ts (MIT).
 // Copyright (c) 2026 Liria. Permission and warranty terms are in LICENSE.
 /* eslint-disable no-await-in-loop -- entries are measured sequentially to bound peak memory */
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -16,6 +17,12 @@ const scenarios = [
         name: 'Client',
         entry: 'dist/client.js',
         target: 'browser',
+    },
+    {
+        name: 'Client query',
+        entry: 'dist/client-query.js',
+        target: 'browser',
+        optional: true,
     },
 ]
 const cliArguments = process.argv.slice(2)
@@ -61,9 +68,11 @@ async function measure(packageRoot) {
         ]
 
         for (const scenario of scenarios) {
+            const entrypoint = join(directory, scenario.entry)
+            if (scenario.optional && !existsSync(entrypoint)) continue
             // Measure the archive's files, with the same head-owned bundler/options for both revisions.
             const built = await Bun.build({
-                entrypoints: [join(directory, scenario.entry)],
+                entrypoints: [entrypoint],
                 target: scenario.target,
                 packages: 'external',
                 external: ['#*'],
