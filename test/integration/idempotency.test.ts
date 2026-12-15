@@ -2,10 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { APIError } from 'better-auth'
 import { expect, it, vi } from 'vite-plus/test'
 import * as z from 'zod'
 
-import { contact } from '../../packages/better-contact/src/index'
+import { contact, turnstileGuard } from '../../packages/better-contact/src/index'
+import type { ContactJsonValue } from '../../packages/better-contact/src/index'
 import { setup } from '../utils'
 
 const key = (): string => crypto.randomUUID()
@@ -85,7 +87,10 @@ it('protects by default without reserving rejected submissions or repeating hook
     try {
         const user = await app.user(),
             body = { model: 'report' as const, data: { text: 'accepted' }, idempotencyKey: key() }
-        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toThrow('veto')
+        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+            statusCode: 500,
+            body: { code: 'CONTACT_HOOK_FAILED' },
+        })
         expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(0)
         expect(
             app.database.prepare("SELECT name FROM sqlite_master WHERE name='contact__receipt'").get(),
@@ -423,6 +428,320 @@ it('uses versioned canonical content and fails closed on changed normalization',
         app.database.prepare('UPDATE contact_report SET submissionFingerprint=?').run('v0:unknown')
         expect((await app.request('create', body, user.headers)).status).toBe(409)
         expect(app.database.prepare('SELECT count(*) AS n FROM contact_report').get()?.n).toBe(1)
+    } finally {
+        app.close()
+    }
+})
+
+it('skips resolve on idempotency replay, excludes resolved values from fingerprint, and fails closed on replay policy throws', async () => {
+    let counter = 0
+    let replayMode: 'allow' | 'deny' | 'throw' | 'api' = 'allow'
+    const resolvedValues: string[] = []
+    const app = await setup({
+        models: {
+            report: {
+                fields: {
+                    text: { type: 'string' },
+                    resolvedTag: {
+                        type: 'string',
+                        input: false,
+                        resolve: () => {
+                            counter += 1
+                            const value = `tag-${counter}`
+                            resolvedValues.push(value)
+                            return value
+                        },
+                    },
+                },
+                states: { received: { default: true } },
+                access: { create: () => true },
+                idempotency: {
+                    replay: () => {
+                        if (replayMode === 'deny') return false
+                        if (replayMode === 'throw') throw new Error('replay exploded')
+                        if (replayMode === 'api')
+                            throw new APIError('FORBIDDEN', { code: 'REPLAY_BLOCKED', message: 'No replay' })
+                        return true
+                    },
+                },
+            },
+        },
+    })
+    try {
+        const user = await app.user()
+        const body = { model: 'report' as const, data: { text: 'hello' }, idempotencyKey: key() }
+        const first = await app.auth.api.createContact({ headers: user.headers, body })
+        expect(first.replayed).toBe(false)
+        if (first.replayed) throw new Error('Expected created record')
+        expect(first.record).toMatchObject({ text: 'hello', resolvedTag: 'tag-1' })
+        expect(resolvedValues).toEqual(['tag-1'])
+
+        // Replay must NOT invoke resolve again, and must NOT conflict even though resolve would yield tag-2.
+        const replay = await app.auth.api.createContact({ headers: user.headers, body })
+        expect(replay).toEqual({
+            model: 'report',
+            id: first.id,
+            accepted: true,
+            replayed: true,
+        })
+        expect(resolvedValues).toEqual(['tag-1'])
+
+        // Non-APIError throw in idempotency.replay fails closed as CONTACT_NOT_FOUND (record-scoped policy).
+        replayMode = 'throw'
+        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+            statusCode: 404,
+            body: { code: 'CONTACT_NOT_FOUND' },
+        })
+        expect(resolvedValues).toEqual(['tag-1'])
+
+        // Explicit APIError in idempotency.replay is rethrown as-is.
+        replayMode = 'api'
+        await expect(app.auth.api.createContact({ headers: user.headers, body })).rejects.toMatchObject({
+            statusCode: 403,
+            body: { code: 'REPLAY_BLOCKED', message: 'No replay' },
+        })
+    } finally {
+        app.close()
+    }
+})
+
+it('normalizes JSON undefined properties for submissionFingerprint equivalence and resolved JSON fields, and skips model validate on replay', async () => {
+    let returnInvalidResolvedJson = false
+    let validateCalls = 0
+    const app = await setup({
+        models: {
+            report: {
+                fields: {
+                    payload: { type: 'json' },
+                    resolvedPayload: {
+                        type: 'json',
+                        input: false,
+                        resolve: () =>
+                            returnInvalidResolvedJson
+                                ? { bad: [undefined] }
+                                : { resolved: 1, dropped: undefined, nested: { ok: true, empty: undefined } },
+                    },
+                },
+                states: { received: { default: true } },
+                validate: {
+                    '~standard': {
+                        version: 1,
+                        vendor: 'test',
+                        validate: (candidate) => {
+                            validateCalls += 1
+                            return { value: candidate }
+                        },
+                    },
+                },
+                access: { create: () => true },
+                idempotency: { replay: () => true },
+            },
+        },
+    })
+    try {
+        const user = await app.user()
+        const idempotencyKey = key()
+        const firstPayload = {
+            a: 1,
+            b: undefined,
+            nested: { x: true, y: undefined },
+        } as unknown as { [key: string]: ContactJsonValue }
+        const differentUndefPayload = {
+            a: 1,
+            c: undefined,
+            nested: { x: true, z: undefined },
+        } as unknown as { [key: string]: ContactJsonValue }
+        const first = await app.auth.api.createContact({
+            headers: user.headers,
+            body: {
+                model: 'report',
+                data: {
+                    payload: firstPayload,
+                },
+                idempotencyKey,
+            },
+        })
+        expect(first.replayed).toBe(false)
+        if (first.replayed) throw new Error('Expected created record')
+        expect(first.record?.payload).toStrictEqual({ a: 1, nested: { x: true } })
+        expect('b' in ((first.record?.payload ?? {}) as Record<string, unknown>)).toBe(false)
+        expect(first.record?.resolvedPayload).toStrictEqual({ resolved: 1, nested: { ok: true } })
+        expect(validateCalls).toBe(1)
+
+        // Omitting the undefined properties produces the exact same submissionFingerprint and replays.
+        const replayExact = await app.auth.api.createContact({
+            headers: user.headers,
+            body: {
+                model: 'report',
+                data: {
+                    payload: { a: 1, nested: { x: true } },
+                },
+                idempotencyKey,
+            },
+        })
+        expect(replayExact).toEqual({
+            model: 'report',
+            id: first.id,
+            accepted: true,
+            replayed: true,
+        })
+
+        // Different undefined keys produce the same normalized payload and submissionFingerprint and also replay.
+        const replayDifferentUndef = await app.auth.api.createContact({
+            headers: user.headers,
+            body: {
+                model: 'report',
+                data: {
+                    payload: differentUndefPayload,
+                },
+                idempotencyKey,
+            },
+        })
+        expect(replayDifferentUndef).toEqual({
+            model: 'report',
+            id: first.id,
+            accepted: true,
+            replayed: true,
+        })
+        // Model-level validate must NOT re-run on replay.
+        expect(validateCalls).toBe(1)
+
+        // Changing a concrete value still triggers 409 CONTACT_IDEMPOTENCY_CONFLICT.
+        await expect(
+            app.auth.api.createContact({
+                headers: user.headers,
+                body: {
+                    model: 'report',
+                    data: {
+                        payload: { a: 2, nested: { x: true } },
+                    },
+                    idempotencyKey,
+                },
+            }),
+        ).rejects.toMatchObject({ statusCode: 409, body: { code: 'CONTACT_IDEMPOTENCY_CONFLICT' } })
+
+        // Invalid resolved JSON containing [undefined] fails cleanly with CONTACT_FIELDS.
+        returnInvalidResolvedJson = true
+        await expect(
+            app.auth.api.createContact({
+                headers: user.headers,
+                body: {
+                    model: 'report',
+                    data: { payload: { a: 3 } },
+                    idempotencyKey: key(),
+                },
+            }),
+        ).rejects.toMatchObject({ statusCode: 400, body: { code: 'CONTACT_FIELDS' } })
+    } finally {
+        app.close()
+    }
+})
+
+it('prevents idempotency key existence oracle on missing fields, mismatches, and denied replays under anonymous guard', async () => {
+    let allowReplay = true
+    let guardCount = 0
+    const app = await setup({
+        guard: async (ctx) => {
+            guardCount++
+            await turnstileGuard({
+                secret: 'oracle-test-secret',
+                fetch: async (_url, init) => {
+                    const params = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams()
+                    return Response.json({ success: params.get('response') === 'valid-token' })
+                },
+            })(ctx)
+        },
+        models: {
+            report: {
+                fields: {
+                    message: { type: 'string', validate: z.string().min(1) },
+                },
+                states: { open: { default: true } },
+                access: { create: () => true },
+                idempotency: {
+                    anonymousScope: ({ headers }) => headers.get('x-nat') ?? null,
+                    replay: () => allowReplay,
+                },
+            },
+        },
+    })
+    try {
+        const existingKey = key()
+        const unknownKey = key()
+        const sharedNatHeaders = new Headers({ 'x-nat': 'shared-nat-1' })
+        const authedNatHeaders = new Headers({ 'x-nat': 'shared-nat-1', 'x-turnstile-token': 'valid-token' })
+
+        const created = await app.auth.api.createContact({
+            headers: authedNatHeaders,
+            body: { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+        })
+        expect(guardCount).toBe(1)
+
+        // 1. Empty payload fails validation identically (400 CONTACT_VALIDATION) for both existing and unknown keys.
+        const emptyExisting = await app.request(
+            'create',
+            { model: 'report', data: {}, idempotencyKey: existingKey },
+            sharedNatHeaders,
+        )
+        const emptyUnknown = await app.request(
+            'create',
+            { model: 'report', data: {}, idempotencyKey: unknownKey },
+            sharedNatHeaders,
+        )
+        expect(emptyExisting.status).toBe(400)
+        expect(emptyUnknown.status).toBe(400)
+        expect(guardCount).toBe(1)
+
+        // 2. Dummy valid payload without Turnstile token runs guard and fails 403 CONTACT_TURNSTILE for both keys.
+        const dummyExisting = await app.request(
+            'create',
+            { model: 'report', data: { message: 'probe' }, idempotencyKey: existingKey },
+            sharedNatHeaders,
+        )
+        const dummyUnknown = await app.request(
+            'create',
+            { model: 'report', data: { message: 'probe' }, idempotencyKey: unknownKey },
+            sharedNatHeaders,
+        )
+        expect(dummyExisting.status).toBe(403)
+        expect(dummyUnknown.status).toBe(403)
+        expect((await dummyExisting.json()).code).toBe('CONTACT_TURNSTILE')
+        expect((await dummyUnknown.json()).code).toBe('CONTACT_TURNSTILE')
+
+        // 3. Denied replay without Turnstile token also runs guard and fails 403 (not 404).
+        allowReplay = false
+        const deniedNoToken = await app.request(
+            'create',
+            { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+            sharedNatHeaders,
+        )
+        expect(deniedNoToken.status).toBe(403)
+        expect((await deniedNoToken.json()).code).toBe('CONTACT_TURNSTILE')
+
+        // With valid Turnstile token, denied replay returns 404 and mismatch returns 409.
+        const deniedWithToken = await app.request(
+            'create',
+            { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+            authedNatHeaders,
+        )
+        expect(deniedWithToken.status).toBe(404)
+
+        allowReplay = true
+        const mismatchWithToken = await app.request(
+            'create',
+            { model: 'report', data: { message: 'probe' }, idempotencyKey: existingKey },
+            authedNatHeaders,
+        )
+        expect(mismatchWithToken.status).toBe(409)
+
+        // 4. Legitimate exact replay still succeeds without Turnstile token.
+        const countBeforeReplay = guardCount
+        const replayed = await app.auth.api.createContact({
+            headers: sharedNatHeaders,
+            body: { model: 'report', data: { message: 'hello' }, idempotencyKey: existingKey },
+        })
+        expect(replayed).toEqual({ model: 'report', id: created.id, accepted: true, replayed: true })
+        expect(guardCount).toBe(countBeforeReplay)
     } finally {
         app.close()
     }

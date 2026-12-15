@@ -3,7 +3,7 @@ description: Install Vite+ and the pinned backing package manager
 inputs:
     node-version:
         description: Node version for development tools and integration tests
-        default: 22.18.0
+        default: '24.21.0'
 runs:
     using: composite
     steps:

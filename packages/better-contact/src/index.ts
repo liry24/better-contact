@@ -5,64 +5,91 @@ import { APIError, createAuthEndpoint, getAuthoritativeSessionFromCtx } from 'be
 import * as z from 'zod'
 
 import { contactResponse } from './response'
-import { baseFields, buildSchema, submissionFields } from './schema'
+import { baseFields, buildSchema, mergeModelDefaults, submissionFields } from './schema'
 import { createService } from './service'
 import type {
-    BulkBody,
-    BulkResult,
-    ContactModels,
+    ContactBulkBody,
+    ContactBulkResult,
+    ContactCreateBody,
+    ContactCreateResult,
+    ContactDeleteResult,
     ContactFields,
-    InferredContactOptions,
-    InferredModels,
-    ContactOptions,
-    CreateBody,
-    CreateResult,
-    DeleteResult,
-    ListBody,
-    ListResult,
-    MutationResult,
-    MaintenanceBody,
-    ReadResult,
-    TargetBody,
-    TransitionBody,
-    UpdateBody,
-} from './types'
-
-export type {
-    AccessContext,
-    InferredContactOptions,
-    BulkBody,
-    BulkResult,
-    ContactFields,
-    ContactInput,
-    JsonValue,
+    ContactListBody,
+    ContactListResult,
+    ContactMaintenanceBody,
     ContactModel,
     ContactModels,
+    ContactMutationResult,
     ContactOptions,
-    ContactRecord,
-    ContactStoredRecord,
-    ContactChanges,
-    ModelContext,
-    ModelHookContext,
+    ContactReadResult,
     ContactSession,
-    CreateBody,
-    CreateResult,
-    DeleteResult,
-    HookContext,
-    HookResult,
-    ListBody,
-    ListQuery,
-    ListResult,
-    MutationResult,
-    MaintenanceBody,
-    Operation,
-    ReadResult,
-    Scope,
-    ScopeTerm,
-    StoredRecord,
-    TargetBody,
-    TransitionBody,
-    UpdateBody,
+    ContactTargetBody,
+    ContactTransitionBody,
+    ContactUpdateBody,
+    InferredContactOptions,
+    InferredModels,
+} from './types'
+
+export { composeGuards, hmacAnonymousScope, turnstileGuard } from './guards'
+export type { HmacAnonymousScopeOptions, TurnstileGuardOptions } from './guards'
+export { allowAllScope, contactPolicy, scopeIn } from './policy'
+export type { ContactRolePolicyOptions, ContactStaffListPolicyOptions } from './policy'
+export { defineStates, publicForm, ticketWorkflow, userInquiry, userReference } from './presets'
+export type {
+    DefinedStates,
+    PublicFormOptions,
+    TicketWorkflowOptions,
+    UserDeleteAction,
+    UserInquiryOptions,
+} from './presets'
+export { mergeModelDefaults } from './schema'
+export { contactDateHeader } from './wire'
+export type {
+    ContactAccessContext,
+    ContactAfterHook,
+    ContactAnonymousScopeResolver,
+    ContactBulkBody,
+    ContactBulkResult,
+    ContactChanges,
+    ContactCreateBody,
+    ContactCreateChanges,
+    ContactCreateResult,
+    ContactDefinition,
+    ContactDefinitions,
+    ContactDeleteResult,
+    ContactField,
+    ContactFields,
+    ContactHook,
+    ContactHookContext,
+    ContactHookResult,
+    ContactHookStatus,
+    ContactInput,
+    ContactJsonValue,
+    ContactListBody,
+    ContactListPolicy,
+    ContactListQuery,
+    ContactListResult,
+    ContactMaintenanceBody,
+    ContactModel,
+    ContactModelContext,
+    ContactModelDefaults,
+    ContactModelHookContext,
+    ContactModels,
+    ContactMutationResult,
+    ContactOperation,
+    ContactOptions,
+    ContactPolicy,
+    ContactReadResult,
+    ContactRecord,
+    ContactResolveContext,
+    ContactScope,
+    ContactScopeTerm,
+    ContactSession,
+    ContactStoredRecord,
+    ContactTargetBody,
+    ContactTransitionBody,
+    ContactUpdateBody,
+    InferredContactOptions,
 } from './types'
 
 const identifier = z.string().min(1).max(128)
@@ -75,15 +102,31 @@ const revision = z
 const update = target.extend({ revision, data: z.unknown() })
 const transition = target.extend({ revision, state: identifier })
 const deletion = target.extend({ revision })
+const creation = z.strictObject({
+    model: identifier,
+    data: z.unknown(),
+    userId: identifier.nullable().optional(),
+    state: identifier.optional(),
+    idempotencyKey: z.string().optional(),
+})
 function typed<T>(schema: z.ZodType) {
     return z.custom<T>((value) => schema.safeParse(value).success)
 }
 
-async function resolveActor(ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0]) {
+async function resolveActor(
+    ctx: Parameters<typeof getAuthoritativeSessionFromCtx>[0],
+): Promise<{ session: ContactSession; headers: Headers }> {
     return {
-        session: await getAuthoritativeSessionFromCtx(ctx),
+        session: await getAuthoritativeSessionFromCtx<Record<string, unknown>, Record<string, unknown>>(ctx),
         headers: new Headers(ctx.headers),
     }
+}
+
+function respond<T extends object>(
+    ctx: { request?: Request | undefined; setHeader: (name: string, value: string) => void; responseHeaders: Headers },
+    value: T,
+): T {
+    return ctx.request ? contactResponse(ctx, value) : value
 }
 
 type Bound<T, B extends boolean> = T extends unknown ? (B extends true ? Omit<T, 'model'> : T) : never
@@ -104,7 +147,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<CreateBody<M>, B>>(
+                body: typed<Bound<ContactCreateBody<M>, B>>(
                     shape(
                         z.strictObject({ model: identifier, data: z.unknown(), idempotencyKey: z.string().optional() }),
                     ),
@@ -112,13 +155,15 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.create(
                         ctx.context.adapter,
                         actor,
-                        body(ctx.body) as CreateBody<M>,
-                    )) as CreateResult<M>,
+                        body(ctx.body) as ContactCreateBody<M>,
+                        false,
+                        ctx.context.logger,
+                    )) as ContactCreateResult<M>,
                 )
             },
         ),
@@ -127,13 +172,18 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<TargetBody<M>, B>>(shape(target)),
+                body: typed<Bound<ContactTargetBody<M>, B>>(shape(target)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
-                    (await service.read(ctx.context.adapter, actor, body(ctx.body) as TargetBody<M>)) as ReadResult<M>,
+                    (await service.read(
+                        ctx.context.adapter,
+                        actor,
+                        body(ctx.body) as ContactTargetBody<M>,
+                        ctx.context.logger,
+                    )) as ContactReadResult<M>,
                 )
             },
         ),
@@ -142,7 +192,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<ListBody<M>, B>>(
+                body: typed<Bound<ContactListBody<M>, B>>(
                     shape(
                         z.strictObject({
                             model: identifier,
@@ -177,9 +227,15 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
-                    (await service.list(ctx.context.adapter, actor, body(ctx.body) as ListBody<M>)) as ListResult<M>,
+                    (await service.list(
+                        ctx.context.adapter,
+                        actor,
+                        body(ctx.body) as ContactListBody<M>,
+                        ctx.context.options.advanced?.database?.generateId === 'serial',
+                        ctx.context.logger,
+                    )) as ContactListResult<M>,
                 )
             },
         ),
@@ -188,18 +244,20 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<UpdateBody<M>, B>>(shape(update)),
+                body: typed<Bound<ContactUpdateBody<M>, B>>(shape(update)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.mutate(
                         ctx.context.adapter,
                         actor,
                         'update',
-                        body(ctx.body) as UpdateBody<M>,
-                    )) as MutationResult<M>,
+                        body(ctx.body) as ContactUpdateBody<M>,
+                        false,
+                        ctx.context.logger,
+                    )) as ContactMutationResult<M>,
                 )
             },
         ),
@@ -208,18 +266,20 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<TransitionBody<M>, B>>(shape(transition)),
+                body: typed<Bound<ContactTransitionBody<M>, B>>(shape(transition)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.mutate(
                         ctx.context.adapter,
                         actor,
                         'transition',
-                        body(ctx.body) as TransitionBody<M>,
-                    )) as MutationResult<M>,
+                        body(ctx.body) as ContactTransitionBody<M>,
+                        false,
+                        ctx.context.logger,
+                    )) as ContactMutationResult<M>,
                 )
             },
         ),
@@ -228,18 +288,20 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<Bound<TargetBody<M> & { revision: number }, B>>(shape(deletion)),
+                body: typed<Bound<ContactTargetBody<M> & { revision: number }, B>>(shape(deletion)),
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                return contactResponse(
+                return respond(
                     ctx,
                     (await service.mutate(
                         ctx.context.adapter,
                         actor,
                         'delete',
-                        body(ctx.body) as TargetBody<M> & { revision: number },
-                    )) as DeleteResult,
+                        body(ctx.body) as ContactTargetBody<M> & { revision: number },
+                        false,
+                        ctx.context.logger,
+                    )) as ContactDeleteResult,
                 )
             },
         ),
@@ -248,7 +310,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             {
                 method: 'POST',
                 metadata: { noStore: true },
-                body: typed<{ items: Bound<BulkBody<M>['items'][number], B>[] }>(
+                body: typed<{ items: Bound<ContactBulkBody<M>['items'][number], B>[] }>(
                     z.strictObject({
                         items: z
                             .array(
@@ -265,7 +327,7 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
             },
             async (ctx) => {
                 const actor = await resolveActor(ctx)
-                const results: BulkResult<M>['results'] = []
+                const results: ContactBulkResult<M>['results'] = []
                 // Each item is independently authorized and conditionally persisted. This is intentionally not atomic.
                 for (const item of ctx.body.items) {
                     try {
@@ -275,39 +337,64 @@ function endpointSet<M extends ContactModels, P extends string, B extends boolea
                                 ctx.context.adapter,
                                 actor,
                                 item.operation,
-                                body(item) as BulkBody<M>['items'][number],
-                            )) as MutationResult<M> | DeleteResult,
+                                body(item) as ContactBulkBody<M>['items'][number],
+                                false,
+                                ctx.context.logger,
+                            )) as ContactMutationResult<M> | ContactDeleteResult,
                         })
                     } catch (error) {
                         results.push({
                             status: 'failed',
-                            code: error instanceof APIError ? (error.body?.code ?? 'CONTACT_FAILED') : 'CONTACT_FAILED',
+                            id: item.id,
+                            error: {
+                                code:
+                                    error instanceof APIError
+                                        ? (error.body?.code ?? 'CONTACT_FAILED')
+                                        : 'CONTACT_FAILED',
+                                message:
+                                    error instanceof APIError
+                                        ? (error.body?.message ?? 'Contact operation failed')
+                                        : 'Contact operation failed',
+                            },
                         })
                     }
                 }
-                return contactResponse(ctx, { results })
+                return respond(ctx, { results })
             },
         ),
         // An explicit trusted boundary. No path, client action, or request-derived bypass flag.
         maintainContact: createAuthEndpoint.serverOnly(
             {
                 method: 'POST',
-                body: typed<MaintenanceBody<M>>(
+                body: typed<ContactMaintenanceBody<M>>(
                     z.discriminatedUnion('operation', [
+                        creation.extend({ operation: z.literal('create') }),
                         update.extend({ operation: z.literal('update') }),
                         transition.extend({ operation: z.literal('transition') }),
                         deletion.extend({ operation: z.literal('delete') }),
                     ]),
                 ),
             },
-            async (ctx) =>
-                (await service.mutate(
+            async (ctx) => {
+                const actor = { session: null, headers: new Headers() }
+                if (ctx.body.operation === 'create') {
+                    return (await service.create(
+                        ctx.context.adapter,
+                        actor,
+                        ctx.body,
+                        true,
+                        ctx.context.logger,
+                    )) as ContactCreateResult<M>
+                }
+                return (await service.mutate(
                     ctx.context.adapter,
-                    { session: null, headers: new Headers() },
+                    actor,
                     ctx.body.operation,
                     ctx.body,
                     true,
-                )) as MutationResult<M> | DeleteResult,
+                    ctx.context.logger,
+                )) as ContactMutationResult<M> | ContactDeleteResult
+            },
         ),
     }
 }
@@ -329,11 +416,17 @@ type Intersection<U> = (U extends unknown ? (value: U) => void : never) extends 
 /** Native endpoints for both fixed-model and discriminated generic operations. */
 export function contact<
     const F extends Record<string, ContactFields>,
-    const S extends Record<string, Record<string, unknown>>,
-    const I extends Record<string, unknown>,
->(configuration: InferredContactOptions<F, S, I>) {
-    type M = InferredModels<F, S, I>
-    const options = configuration as unknown as ContactOptions<M>
+    const S extends Record<string, unknown> = Record<string, never>,
+    const I extends Record<string, unknown> = Record<string, never>,
+    const DS extends Record<string, unknown> = Record<string, never>,
+    const DI extends ContactModel['idempotency'] = undefined,
+    const L extends Record<string, unknown> = Record<string, never>,
+    const DL extends ContactModel['list'] | undefined = undefined,
+>(configuration: InferredContactOptions<F, S, I, DS, DI, L, DL>) {
+    type M = InferredModels<F, S, I, DS, DI, L, DL>
+    const raw = configuration as unknown as ContactOptions<M>
+    const mergedModels = mergeModelDefaults(raw.defaults, raw.models) as unknown as M
+    const options: ContactOptions<M> = { ...raw, models: mergedModels }
     const schema = buildSchema(options.models) as {
         [K in keyof M & string as `contact_${K}`]: {
             modelName: string
@@ -354,12 +447,20 @@ export function contact<
     }
     return {
         id: 'contact',
-        version: '0.0.0',
-        options: configuration as InferredContactOptions<F, S, I> & { models: M },
+        options: { ...configuration, models: mergedModels } as unknown as Omit<
+            InferredContactOptions<F, S, I, DS, DI, L, DL>,
+            'models'
+        > & { models: M },
         schema,
         endpoints: {
             ...endpointSet<M, '/contact', false>(service, '/contact', false),
             ...(models as Intersection<ModelEndpointMap<M>> & {}),
         },
     } satisfies BetterAuthPlugin
+}
+
+declare module '@better-auth/core' {
+    interface BetterAuthPluginRegistry<AuthOptions, Options> {
+        contact: { creator: typeof contact }
+    }
 }

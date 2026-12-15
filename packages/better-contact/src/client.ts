@@ -1,16 +1,75 @@
 /* oxlint-disable typescript/no-unsafe-type-assertion -- Better Auth requires a type-only server plugin inference marker. */
-import type { BetterAuthClientPlugin, BetterAuthOptions } from 'better-auth'
+import type { BetterAuthClientPlugin, BetterAuthPlugin } from 'better-auth'
 
 import { isContactRequest, parseContactResponse } from './client-response'
+import type { contact } from './index'
 import { dateHeader } from './wire'
 
-type ServerPlugin<A extends { options: BetterAuthOptions }> = Extract<
+export {
+    applyContactBulkResult,
+    buildContactListQuery,
+    createContactSubmitter,
+    mutateContactRecord,
+} from './client-helpers'
+export type {
+    ContactBulkApplyResult,
+    ContactBulkEntryResult,
+    ContactBulkItemInput,
+    ContactConflictPolicy,
+    ContactError,
+    ContactFetchResponse,
+    ContactFilterMapValue,
+    ContactFriendlyListQuery,
+    ContactFriendlyScopeTerm,
+    ContactMutateOutcome,
+    ContactSubmitter,
+    ContactSubmitterOptions,
+    NormalizedCreateResult,
+} from './client-helpers'
+export { contactDateHeader } from './wire'
+export type {
+    ContactBulkBody,
+    ContactBulkResult,
+    ContactCreateBody,
+    ContactCreateChanges,
+    ContactCreateResult,
+    ContactDefinition,
+    ContactDefinitions,
+    ContactDeleteResult,
+    ContactField,
+    ContactFields,
+    ContactHookResult,
+    ContactHookStatus,
+    ContactInput,
+    ContactJsonValue,
+    ContactListBody,
+    ContactListQuery,
+    ContactListResult,
+    ContactMutationResult,
+    ContactOperation,
+    ContactReadResult,
+    ContactRecord,
+    ContactScopeTerm,
+    ContactTargetBody,
+    ContactTransitionBody,
+    ContactUpdateBody,
+} from './types'
+
+type DefaultAuth = {
+    options: {
+        plugins: readonly [ReturnType<typeof contact>]
+    }
+}
+
+type ServerPlugin<A extends { options: { plugins?: readonly BetterAuthPlugin[] | undefined } }> = Extract<
     NonNullable<A['options']['plugins']>[number],
     { id: 'contact' }
 >
 
 /** Pass typeof auth through a type-only import. This module contains no server runtime imports. */
-export function contactClient<A extends { options: BetterAuthOptions }>(): {
+export function contactClient<
+    A extends { options: { plugins?: readonly BetterAuthPlugin[] | undefined } } = DefaultAuth,
+>(): {
     id: 'contact'
     $InferServerPlugin: ServerPlugin<A>
 } & Pick<BetterAuthClientPlugin, 'pathMethods' | 'fetchPlugins'> {

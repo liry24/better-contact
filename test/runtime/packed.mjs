@@ -82,15 +82,17 @@ try {
 import Database from 'better-sqlite3'
 import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
-import { contact } from 'better-contact'
-import { contactClient } from 'better-contact/client'
+import { contact, publicForm, hmacAnonymousScope, contactDateHeader } from 'better-contact'
+import { contactClient, contactDateHeader as clientDateHeader, buildContactListQuery } from 'better-contact/client'
+import { contactQueryClient } from 'better-contact/client/query'
 import { createAuthClient } from 'better-auth/client'
 import * as z from 'zod'
 import * as v from 'valibot'
 const database = new Database(':memory:')
+let allowCreate = true
 const auth = betterAuth({database, baseURL:'http://localhost:3000',secret:'runtime-contact-secret-more-than-thirty-two-characters',logger:{disabled:true},plugins:[contact({models:{
-  feedback:{idempotency:{anonymousScope:()=> 'server-verified-runtime-visitor'},fields:{score:{type:'number',validator:{input:z.string().transform(Number)}},label:{type:'string',validator:{input:v.pipe(v.string(),v.trim())}},priority:{type:'number',input:false,defaultValue:0},text:{type:'string'},labels:{type:'string[]'},payload:{type:'json'},happenedAt:{type:'date'}},states:{received:{default:true},reviewed:{}},access: {
-create: ()=>true,
+  feedback:{idempotency:{anonymousScope:()=> 'server-verified-runtime-visitor'},fields:{score:{type:'number',validator:{input:z.string().transform(Number)}},label:{type:'string',validate:v.pipe(v.string(),v.trim())},priority:{type:'number',input:false,defaultValue:0},resolved:{type:'string',input:false,resolve:({model,changes})=>\`\${model}:\${changes.label}\`},text:{type:'string'},labels:{type:'string[]'},payload:{type:'json'},happenedAt:{type:'date'}},states:{received:{default:true},reviewed:{}},access: {
+create: ()=>allowCreate,
 update: ()=>true,
 transition: ()=>true,
 list: ()=>({where:[]})
@@ -101,32 +103,60 @@ const iso = '2026-10-05T01:02:03.123Z'
 const body = {model:'feedback',data:{score:'4',label:' hi ',text:iso,labels:[iso],payload:{at:iso,nested:[{at:iso}]},happenedAt:new Date(iso)},idempotencyKey:crypto.randomUUID()}
 const first = await auth.api.createContact({body})
 assert.equal(first.replayed,false)
+assert.deepEqual(first.hooks,{status:'skipped',failed:[]})
 assert.deepEqual(await auth.api.createContact({body}),{model:'feedback',id:first.id,accepted:true,replayed:true})
 assert.equal(first.record.score,4)
 assert.equal(first.record.label,'hi')
 assert.equal(first.record.priority,0)
+assert.equal(first.record.resolved,'feedback:hi')
 assert.equal(database.prepare('SELECT score FROM contact_feedback').get().score,4)
 await assert.rejects(auth.api.readContact({body:{model:'feedback',id:first.id}}))
 await assert.rejects(auth.api.createContact({body:{...body,data:{score:'4',label:'hi',priority:1}}}))
+allowCreate = false
+await assert.rejects(()=>auth.api.createContact({body:{...body,idempotencyKey:crypto.randomUUID()}}),(err)=>err?.body?.code==='CONTACT_ACCESS_DENIED')
+allowCreate = true
+const bulkMiss = await auth.api.bulkContacts({body:{items:[{operation:'transition',model:'feedback',id:'missing',revision:0,state:'reviewed'}]}})
+assert.deepEqual(bulkMiss.results,[{status:'failed',id:'missing',error:{code:'CONTACT_NOT_FOUND',message:'Contact record unavailable'}}])
 const changed = await auth.api.updateContact({body:{model:'feedback',id:first.id,revision:first.revision,data:{label:' changed '}}})
 assert.equal(changed.record.label,'changed')
 const next = await auth.api.transitionContact({body:{model:'feedback',id:first.id,revision:changed.revision,state:'reviewed'}})
 assert.equal(next.record.state,'reviewed')
-const page = await auth.api.listContacts({body:{model:'feedback',count:true,orderBy:{field:'createdAt',direction:'desc'},filters:[{field:'state',value:'reviewed'}],search:{field:'label',term:'changed'}}})
+const managed = await auth.api.maintainContact({body:{operation:'create',model:'feedback',state:'reviewed',data:{score:'7',label:' ops ',text:iso,labels:[iso],payload:{},happenedAt:new Date(iso)}}})
+assert.equal(managed.replayed,false)
+assert.equal(managed.record.state,'reviewed')
+assert.equal(managed.record.resolved,'feedback:ops')
+const page = await auth.api.listContacts({body:{model:'feedback',limit:1,count:true,orderBy:{field:'createdAt',direction:'desc'},filters:[{field:'state',value:'reviewed'}],search:{field:'label',term:'changed'}}})
 assert.equal(page.count,1)
+assert.equal(page.hasMore,false)
 assert.equal(page.records[0].id,first.id)
 const response = await auth.handler(new Request('http://localhost:3000/api/auth/contact/list',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'feedback'})}))
 assert.equal(response.status,200)
-assert.equal((await response.json()).records.length,1)
+const dateHeaderValue = response.headers.get('x-better-contact-date-paths')
+assert.ok(dateHeaderValue)
+assert.deepEqual(JSON.parse(dateHeaderValue),{v:1,paths:[['records','*','createdAt'],['records','*','updatedAt'],['records','*','happenedAt']]})
+assert.equal((await response.json()).records.length,2)
 assert.equal((await auth.handler(new Request('http://localhost:3000/api/auth/contact/maintain',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}))).status,404)
+assert.equal(contactDateHeader, 'x-better-contact-date-paths')
+assert.equal(clientDateHeader, contactDateHeader)
+assert.equal(typeof publicForm, 'function')
+assert.equal(typeof hmacAnonymousScope, 'function')
+assert.deepEqual(buildContactListQuery({ filters: { state: 'received' }, search: { field: 'label', term: ' %a_ ' } }), { filters: [{ field: 'state', value: 'received' }], search: { field: 'label', term: 'a' } })
 assert.equal(contactClient().id,'contact')
-const client = createAuthClient({baseURL:'http://localhost:3000',plugins:[contactClient()],fetchOptions:{customFetchImpl:(input,init)=>auth.handler(new Request(input,init))}})
-for (const listed of [await client.contact.feedback.list({}), await client.contact.list({model:'feedback'})]) {
+assert.equal(contactQueryClient().id,'contact-query')
+const resolveFetch = (input,init) => input instanceof Request ? auth.handler(input) : auth.handler(new Request(String(input).startsWith('http') ? input : new URL(String(input), 'http://localhost:3000'), init))
+const client = createAuthClient({plugins:[contactClient(), contactQueryClient()],fetchOptions:{customFetchImpl:resolveFetch}})
+const qView = client.contactQuery.createListQuery('feedback', { limit: 1 }, { auth: 'optional' })
+await qView.refetch()
+assert.equal(qView.list.get().data.records.length, 1)
+qView.dispose()
+for (const listed of [await client.contact.feedback.list({limit:1}), await client.contact.list({model:'feedback',limit:1})]) {
   assert.equal(listed.data.records.length,1)
+  assert.equal(listed.data.hasMore,true)
+  assert.match(listed.data.nextCursor,/^[A-Za-z0-9_-]+$/)
   const record = listed.data.records[0]
   assert.equal(record.text,iso)
   assert.deepEqual(record.labels,[iso])
-  assert.deepEqual(record.payload,body.data.payload)
+  assert.deepEqual(record.payload, record.id === first.id ? body.data.payload : {})
   assert(record.happenedAt instanceof Date)
   assert.equal(record.happenedAt.toISOString(),iso)
 }
@@ -134,6 +164,7 @@ assert.equal((await client.contact.feedback.create({data:body.data,idempotencyKe
 assert.equal((await client.contact.create(body)).data.id,first.id)
 for (const created of [await client.contact.feedback.create({data:body.data,idempotencyKey:crypto.randomUUID()}), await client.contact.create({...body,idempotencyKey:crypto.randomUUID()})]) {
   assert.equal(created.error,null)
+  assert.deepEqual(created.data.hooks,{status:'skipped',failed:[]})
   assert.equal(created.data.record.text,iso)
   assert.deepEqual(created.data.record.payload,body.data.payload)
   assert(created.data.record.happenedAt instanceof Date)

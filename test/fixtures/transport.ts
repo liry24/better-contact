@@ -129,6 +129,7 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
     }
     for (const listed of [await client.contact.entry.list({}), await client.contact.list({ model: 'entry' })]) {
         assert.equal(listed.error, null)
+        assert.equal(listed.data?.hasMore, false)
         assert.equal(listed.data?.records.length, 3)
         for (const record of listed.data.records) {
             assert.equal(record.text, iso)

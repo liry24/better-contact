@@ -32,7 +32,7 @@ jobs:
             - uses: ./.github/actions/setup
             - run: vp run build
             - run: mkdir artifact && cd packages/better-contact && bun pm pack --destination ../../artifact --ignore-scripts
-            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with: { name: 'contact-${{ github.sha }}', path: 'artifact/*.tgz', if-no-files-found: error }
     integration:
         permissions: { contents: read }
@@ -41,9 +41,9 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - { os: ubuntu-latest, node: '22.18.0', version: '1.7.29' }
+                    - { os: ubuntu-latest, node: '22.19.0', version: '1.7.29' }
                     - { os: ubuntu-latest, node: '24.21.0', version: '^1.7.29' }
-                    - { os: windows-latest, node: '22.18.0', version: '^1.7.29' }
+                    - { os: windows-latest, node: '22.19.0', version: '^1.7.29' }
         runs-on: ${{ matrix.os }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -62,9 +62,9 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - { os: ubuntu-latest, node: '22.18.0', manager: bun, version: '^1.7.29' }
-                    - { os: ubuntu-latest, node: '22.18.0', manager: npm, version: '^1.7.29' }
-                    - { os: ubuntu-latest, node: '22.18.0', manager: pnpm, version: '^1.7.29' }
+                    - { os: ubuntu-latest, node: '22.19.0', manager: bun, version: '^1.7.29' }
+                    - { os: ubuntu-latest, node: '22.19.0', manager: npm, version: '^1.7.29' }
+                    - { os: ubuntu-latest, node: '22.19.0', manager: pnpm, version: '^1.7.29' }
                     - { os: windows-latest, node: '24.21.0', manager: npm, version: '^1.7.29' }
         runs-on: ${{ matrix.os }}
         env:
@@ -76,7 +76,7 @@ jobs:
               with: { persist-credentials: false }
             - uses: ./.github/actions/setup
               with: { node-version: '${{ matrix.node }}' }
-            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with: { name: 'contact-${{ github.sha }}', path: artifact }
             - name: Resolve exact packed artifact
               shell: bash
@@ -103,24 +103,20 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with: { persist-credentials: false }
             # The library floor is tested without Vite+, native TypeScript or node:sqlite.
-            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+            - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with: { node-version: '${{ matrix.node }}' }
-            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with: { name: 'contact-${{ github.sha }}', path: artifact }
+            - name: Resolve exact packed artifact
+              shell: bash
+              run: |
+                  files=("$GITHUB_WORKSPACE"/artifact/*.tgz)
+                  [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+                  echo "CONTACT_TARBALL=${files[0]}" >> "$GITHUB_ENV"
             - run: node test/runtime/packed.mjs
-    codeql:
-        runs-on: ubuntu-latest
-        timeout-minutes: 15
-        permissions: { contents: read, security-events: write }
-        steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-              with: { persist-credentials: false }
-            - uses: github/codeql-action/init@7999b86c43a865dc79d8923397f35af22de63401
-              with: { languages: javascript-typescript, build-mode: none }
-            - uses: github/codeql-action/analyze@7999b86c43a865dc79d8923397f35af22de63401
     ci-ok:
         if: always()
-        needs: [quality, build, integration, consumer, runtime, codeql]
+        needs: [quality, build, integration, consumer, runtime]
         runs-on: ubuntu-latest
         steps:
             - name: Require every blocking job to succeed

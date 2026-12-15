@@ -1,4 +1,8 @@
 import { contactPath, dateDepthLimit, dateHeaderLimit, datePathLimit, objectValue, unsafePathKeys } from './wire'
+const missing = () =>
+    new Error(
+        'Missing contact date metadata (x-better-contact-date-paths). If calling cross-origin, ensure Access-Control-Expose-Headers includes x-better-contact-date-paths.',
+    )
 const invalid = () => new Error('Missing or invalid contact date metadata')
 function validPath(value: unknown): value is string[] {
     return (
@@ -10,22 +14,37 @@ function validPath(value: unknown): value is string[] {
 }
 
 export function isContactRequest(url: string | URL, baseURL: string | undefined): boolean {
-    const target = new URL(url, 'http://contact.invalid')
-    if (!baseURL) {
-        if (typeof url !== 'string' || /^[a-zA-Z][a-zA-Z\d+.-]*:/u.test(url)) return false
-        const path = target.pathname
-        return contactPath(path) || (path.startsWith('/api/auth/') && contactPath(path.slice('/api/auth'.length)))
+    const hasOrigin =
+        typeof location !== 'undefined' && typeof location.origin === 'string' && location.origin !== 'null'
+    const origin = hasOrigin ? location.origin : 'http://contact.invalid'
+    let target: URL
+    try {
+        target = new URL(url, origin)
+    } catch {
+        return false
     }
-    const base = new URL(baseURL, 'http://contact.invalid')
-    const prefix = base.pathname.replace(/\/$/u, '')
-    return (
-        target.origin === base.origin &&
-        target.pathname.startsWith(`${prefix}/`) &&
-        contactPath(target.pathname.slice(prefix.length))
-    )
+    const pathname = target.pathname.replace(/\/$/u, '')
+    if (baseURL !== undefined && baseURL.trim() !== '') {
+        let base: URL
+        try {
+            base = new URL(baseURL.trim(), origin)
+        } catch {
+            return false
+        }
+        const prefix = base.pathname.replace(/\/$/u, '')
+        return (
+            target.origin === base.origin &&
+            pathname.startsWith(`${prefix}/`) &&
+            contactPath(pathname.slice(prefix.length))
+        )
+    }
+    if (target.origin !== origin) return false
+    const index = pathname.lastIndexOf('/contact/')
+    return index >= 0 && contactPath(pathname.slice(index))
 }
 export function parseContactResponse(text: string, header: string | null): unknown {
-    if (!header || header.length > dateHeaderLimit || /[^\x20-\x7e]/u.test(header)) throw invalid()
+    if (header === null || header === '') throw missing()
+    if (header.length > dateHeaderLimit || /[^\x20-\x7e]/u.test(header)) throw invalid()
     let metadata: unknown
     try {
         metadata = JSON.parse(header)
@@ -43,24 +62,53 @@ export function parseContactResponse(text: string, header: string | null): unkno
     const value: unknown = JSON.parse(text)
     const seen = new Set<string>()
     const targets: { parent: Record<string, unknown>; key: string; date: Date }[] = []
-    for (const path of metadata.paths as unknown[]) {
-        if (!validPath(path)) throw invalid()
-        const identity = JSON.stringify(path)
+    function visit(
+        current: unknown,
+        path: readonly string[],
+        index: number,
+        resolved: string[],
+        parent?: Record<string, unknown>,
+        nullable = false,
+    ) {
+        if (index < path.length) {
+            const key = path[index]!
+            if (key === '*') {
+                if (!objectValue(current) || !Array.isArray(current)) throw invalid()
+                for (let i = 0; i < current.length; i++)
+                    visit(current[i], path, index + 1, [...resolved, String(i)], current, true)
+                return
+            }
+            if (!objectValue(current)) throw invalid()
+            if (Array.isArray(current) && !/^(?:0|[1-9]\d*)$/u.test(key)) throw invalid()
+            if (!Object.hasOwn(current, key)) {
+                if (nullable) return
+                throw invalid()
+            }
+            visit(current[key], path, index + 1, [...resolved, key], current, nullable)
+            return
+        }
+        const identity = JSON.stringify(resolved)
         if (seen.has(identity)) throw invalid()
         seen.add(identity)
-        let parent: unknown = value
-        const keys = path
-        for (const key of keys.slice(0, -1)) {
-            if (!objectValue(parent) || !Object.hasOwn(parent, key)) throw invalid()
-            parent = parent[key]
-        }
-        const key = keys.at(-1)!
-        if (!objectValue(parent) || !Object.hasOwn(parent, key) || typeof parent[key] !== 'string') throw invalid()
-        const date = new Date(parent[key])
-        if (!Number.isFinite(date.getTime()) || date.toISOString() !== parent[key]) throw invalid()
-        targets.push({ parent, key, date })
+        if (nullable && current === null) return
+        if (typeof current !== 'string') throw invalid()
+        const date = new Date(current)
+        if (!Number.isFinite(date.getTime()) || date.toISOString() !== current) throw invalid()
+        targets.push({ parent: parent!, key: resolved.at(-1)!, date })
+    }
+    for (const path of metadata.paths as unknown[]) {
+        if (!validPath(path)) throw invalid()
+        const count = targets.length
+        visit(value, path, 0, [])
+        if (targets.length === count) throw invalid()
     }
     // Validate every path before assigning, and never traverse an inherited/prototype property.
-    for (const target of targets) target.parent[target.key] = target.date
+    for (const target of targets)
+        Object.defineProperty(target.parent, target.key, {
+            value: target.date,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+        })
     return value
 }

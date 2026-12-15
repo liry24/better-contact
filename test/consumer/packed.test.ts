@@ -148,7 +148,14 @@ it('verifies one exact MIT-licensed tarball with real auth, CLI, types and brows
                         noEmit: true,
                         allowImportingTsExtensions: true,
                     },
-                    include: ['consumer.ts', 'client.ts', 'type-soundness.ts', 'transport.ts'],
+                    include: [
+                        'consumer.ts',
+                        'client.ts',
+                        'client-only.ts',
+                        'client-query-bundle.ts',
+                        'type-soundness.ts',
+                        'transport.ts',
+                    ],
                 }),
             )
             await writeFile(
@@ -158,38 +165,77 @@ import { verifyTransport } from './transport.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
-import { contact } from 'better-contact'
-import { contactClient } from 'better-contact/client'
+import { contact, contactDateHeader, contactPolicy, defineStates, hmacAnonymousScope, mergeModelDefaults, publicForm, ticketWorkflow, userInquiry, type ContactAnonymousScopeResolver, type ContactCreateChanges, type ContactJsonValue, type ContactModelDefaults, type ContactResolveContext, type ContactSession } from 'better-contact'
+import { buildContactListQuery, contactClient, contactDateHeader as clientDateHeader, createContactSubmitter, type ContactCreateChanges as ClientContactCreateChanges } from 'better-contact/client'
+import { contactQueryClient } from 'better-contact/client/query'
 import { createAuthClient } from 'better-auth/client'
 import * as z from 'zod'
 import * as v from 'valibot'
+assert.equal(contactDateHeader, 'x-better-contact-date-paths')
+assert.equal(clientDateHeader, contactDateHeader)
+const anonResolver: ContactAnonymousScopeResolver = hmacAnonymousScope({ secret: 'consumer-hmac-secret-16b', ipHeader: 'x-ip' })
+const presetPublic = publicForm({ fields: { msg: { type: 'string' } }, anonymousScope: anonResolver })
+const presetInquiry = userInquiry({ fields: { title: { type: 'string' } }, staffRoles: ['staff'] })
+const presetTicket = ticketWorkflow({ staffRoles: ['staff'], fields: { subject: { type: 'string' } }, list: { filters: ['state'], orderBy: ['createdAt'] } })
+assert.equal(defineStates(['a', 'b']).a.default, true)
+assert.equal(typeof contactPolicy.anyone(), 'function')
+assert.equal(typeof presetPublic.access?.create, 'function')
+assert.equal(typeof presetInquiry.access?.read, 'function')
+assert.equal(typeof presetTicket.access?.list, 'function')
+assert.deepEqual(buildContactListQuery({ filters: { state: 'received' }, search: { field: 'label', term: ' %hi_ ' } }), { filters: [{ field: 'state', value: 'received' }], search: { field: 'label', term: 'hi' } })
 const database = new DatabaseSync(':memory:')
-export const auth = betterAuth({ database, baseURL: 'http://localhost:3000', secret: 'packed-contact-secret-more-than-thirty-two-characters', plugins: [contact({models: {
-  feedback: { fields: {score: {type:'number', validator:{input:z.string().transform(Number)}}, label:{type:'string',validator:{input:v.pipe(v.string(),v.trim())}}, priority:{type:'number',input:false,defaultValue:0}}, states: {received:{default:true},reviewed:{}}, list:{filters:['state'],orderBy:['createdAt'],search:['label'],count:true}, idempotency:{replay:()=>true,anonymousScope:()=> 'server-verified-test-visitor'}, access: {
-create: ()=>true,
+let allowCreate = true
+export const plugin = contact({models: {
+  feedback: { fields: {score:{type:'number', validator:{input:z.string().transform(Number)}}, label:{type:'string',validate:v.pipe(v.string(),v.trim())}, priority:{type:'number',input:false,defaultValue:0}, resolved:{type:'string',input:false,resolve:({model,changes}:ContactResolveContext)=>\`\${model}:\${String(changes.label)}\`}}, states: {received:{default:true},reviewed:{}}, list:{filters:['state'],orderBy:['createdAt'],search:['label'],count:true}, idempotency:{replay:()=>true,anonymousScope:()=> 'server-verified-test-visitor'}, access: {
+create: ()=>allowCreate,
 list: ()=>({where:[]}),
 transition: ()=>true
 } },
-}})], logger:{disabled:true} })
+}})
+export const auth = betterAuth({ database, baseURL: 'http://localhost:3000', secret: 'packed-contact-secret-more-than-thirty-two-characters', plugins: [plugin], logger:{disabled:true} })
 await (await getMigrations(auth.options)).runMigrations()
 const body={model:'feedback' as const,data:{score:'4',label:' hi '},idempotencyKey:crypto.randomUUID()}
 const first=await auth.api.createContact({body})
 assert.equal(first.replayed,false); if(first.replayed) throw new Error("Expected new submission")
+assert.deepEqual(first.hooks,{status:'skipped',failed:[]})
+assert.equal(first.record?.resolved,'feedback:hi')
 assert.equal((await auth.api.createContact({body})).id,first.id)
 assert.equal((await auth.api.feedbackCreateContact({body:{data:body.data,idempotencyKey:body.idempotencyKey}})).id,first.id)
-const browser = createAuthClient({baseURL:'http://localhost:3000',plugins:[contactClient<typeof auth>()],fetchOptions:{customFetchImpl:(input,init)=>auth.handler(new Request(input,init))}})
+const browser = createAuthClient({baseURL:'http://localhost:3000',plugins:[contactClient<typeof auth>(), contactQueryClient<typeof auth>()],fetchOptions:{customFetchImpl:(input,init)=>auth.handler(new Request(input,init))}})
+const submitter = createContactSubmitter(browser.contact.feedback.create)
+assert.equal(typeof submitter.submit, 'function')
+const listView = browser.contactQuery.createListQuery('feedback', { limit: 10 }, { auth: 'optional' })
+await listView.refetch()
+assert.equal(listView.list.get().data?.records.length, 1)
+listView.dispose()
 assert.equal((await browser.contact.feedback.create({data:body.data,idempotencyKey:body.idempotencyKey})).data?.id,first.id)
 assert.equal((await browser.contact.create(body)).data?.id,first.id)
 assert.equal((await browser.contact.feedback.list({})).data?.records.length,1)
+assert.equal((await browser.contact.feedback.list({})).data?.hasMore,false)
 assert.equal((await browser.contact.list({model:'feedback'})).data?.records.length,1)
 assert.equal(first.record?.score,4); assert.equal(first.record?.label,'hi')
 assert.equal(database.prepare('SELECT score FROM contact_feedback').get()?.score,4)
+const managed=await auth.api.maintainContact({body:{operation:'create',model:'feedback',state:'reviewed',data:{score:'9',label:' ops '}}})
+if(!('replayed' in managed)||managed.replayed) throw new Error('Expected created')
+assert.equal(managed.replayed,false)
+assert.equal(managed.record?.state,'reviewed'); assert.equal(managed.record?.resolved,'feedback:ops')
+allowCreate=false
+await assert.rejects(()=>auth.api.createContact({body:{model:'feedback',data:{score:'1',label:'blocked'},idempotencyKey:crypto.randomUUID()}}),(err:unknown)=>(err as {body?:{code?:string}})?.body?.code==='CONTACT_ACCESS_DENIED')
+allowCreate=true
+const bulkMiss=await auth.api.bulkContacts({body:{items:[{operation:'transition',model:'feedback',id:'missing-id',revision:0,state:'reviewed'}]}})
+assert.equal(bulkMiss.results[0]?.status,'failed')
+if(bulkMiss.results[0]?.status==='failed') assert.equal(bulkMiss.results[0].error.code,'CONTACT_NOT_FOUND')
 const next=await auth.api.transitionContact({body:{model:'feedback',id:first.id,revision:first.revision,state:'reviewed'}})
 assert.equal(next.record?.state,'reviewed')
 const page=await auth.api.listContacts({body:{model:'feedback',count:true,orderBy:{field:'createdAt',direction:'desc'},filters:[{field:'state',value:'reviewed'}],search:{field:'label',term:'hi'}}})
 assert.equal(page.count,1)
+assert.equal(page.hasMore,false)
 const response=await auth.handler(new Request('http://localhost:3000/api/auth/contact/list',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'feedback'})}))
-assert.equal(response.status,200); assert.equal((await response.json()).records.length,1)
+assert.equal(response.status,200)
+const dateHeaderValue=response.headers.get('x-better-contact-date-paths')
+assert.ok(dateHeaderValue)
+assert.deepEqual(JSON.parse(dateHeaderValue),{v:1,paths:[['records','*','createdAt'],['records','*','updatedAt']]})
+assert.equal((await response.json()).records.length,2)
 assert.equal((await auth.handler(new Request('http://localhost:3000/api/auth/contact/maintain',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}))).status,404)
 if(false){
   // @ts-expect-error transformed field takes schema input
@@ -200,6 +246,69 @@ if(false){
   await auth.api.createContact({body:{model:'feedback',data:{score:'4',label:'hi'}}})
 }
 database.close()
+const defaultsDb = new DatabaseSync(':memory:')
+const readCustomRole = (session: ContactSession): unknown => session?.user.customRole
+const sharedDefaults: ContactModelDefaults = {
+  idempotency: false,
+  states: { queued: { default: true }, done: {} },
+  access: { create: ({ session }) => { void readCustomRole(session); return true }, update: () => true },
+}
+const mergedDefaultsCheck = mergeModelDefaults(sharedDefaults, { note: { fields: { title: { type: 'string' } } } })
+assert.equal(mergedDefaultsCheck.note?.idempotency, false)
+type PackedCreateChanges = ContactCreateChanges<{ title: { type: 'string' }; tag: { type: 'string'; required: true; input: false } }>
+type ClientPackedCreateChanges = ClientContactCreateChanges<{ title: { type: 'string' }; tag: { type: 'string'; required: true; input: false } }>
+const packedChangesCheck: ClientPackedCreateChanges = { title: 'ok', tag: 'web' }
+const packedChangesCheck2: PackedCreateChanges = packedChangesCheck
+void packedChangesCheck2
+export const defaultsAuth = betterAuth({
+  database: defaultsDb,
+  baseURL: 'http://localhost:3000',
+  secret: 'packed-defaults-secret-more-than-thirty-two-characters',
+  logger: { disabled: true },
+  plugins: [
+    contact({
+      defaults: {
+        idempotency: false,
+        states: { queued: { default: true }, done: {} },
+        access: { create: () => true, update: () => true, transition: () => true },
+      },
+      models: {
+        issue: {
+          fields: {
+            title: { type: 'string' },
+            kind: { type: 'string', validate: z.enum(['bug', 'idea']) },
+            severity: { type: 'string', required: false },
+            payload: { type: 'json' },
+            tag: { type: 'string', required: true, input: false, resolve: ({ headers }) => headers.get('x-tag') ?? 'packed' },
+          },
+          validate: z.object({ title: z.string(), kind: z.enum(['bug', 'idea']), severity: z.string().nullable().optional(), payload: z.record(z.string(), z.unknown()), tag: z.string() }).refine((v) => v.kind !== 'bug' || !!v.severity, 'Severity required for bugs'),
+        },
+        keyed_issue: {
+          idempotency: { replay: () => true, anonymousScope: () => 'packed-keyed-scope' },
+          fields: { payload: { type: 'json' } },
+        },
+      },
+    }),
+  ],
+})
+await (await getMigrations(defaultsAuth.options)).runMigrations()
+const payloadWithUndef = { a: 1, b: undefined } as unknown as { [key: string]: ContactJsonValue }
+const issueCreated = await defaultsAuth.api.createContact({ body: { model: 'issue', data: { title: 'Works', kind: 'idea', payload: payloadWithUndef } } })
+if (issueCreated.model !== 'issue' || issueCreated.replayed || !issueCreated.record) throw new Error('Expected issue record')
+assert.equal(issueCreated.record.state, 'queued')
+assert.equal(issueCreated.record.tag, 'packed')
+assert.deepEqual(issueCreated.record.payload, { a: 1 })
+assert.equal('b' in (issueCreated.record.payload as Record<string, unknown>), false)
+await assert.rejects(
+  () => defaultsAuth.api.updateContact({ body: { model: 'issue', id: issueCreated.id, revision: issueCreated.record!.revision, data: { kind: 'bug' } } }),
+  (err: unknown) => (err as { body?: { code?: string; message?: string } })?.body?.code === 'CONTACT_VALIDATION',
+)
+const keyedKey = crypto.randomUUID()
+const keyedFirst = await defaultsAuth.api.createContact({ body: { model: 'keyed_issue', data: { payload: payloadWithUndef }, idempotencyKey: keyedKey } })
+const keyedReplay = await defaultsAuth.api.createContact({ body: { model: 'keyed_issue', data: { payload: { a: 1 } }, idempotencyKey: keyedKey } })
+assert.equal(keyedReplay.replayed, true)
+assert.equal(keyedReplay.id, keyedFirst.id)
+defaultsDb.close()
 const transportDatabase = new DatabaseSync(':memory:')
 try { await verifyTransport(transportDatabase) } finally { transportDatabase.close() }
 `,
@@ -207,15 +316,33 @@ try { await verifyTransport(transportDatabase) } finally { transportDatabase.clo
             await writeFile(
                 join(consumer, 'client.ts'),
                 `import {createAuthClient} from 'better-auth/client'
-import {contactClient} from 'better-contact/client'
-import type {auth} from './consumer.ts'
+import {contactClient, type ContactBulkResult, type ContactCreateChanges, type ContactHookStatus, type ContactListResult} from 'better-contact/client'
+import type {auth, defaultsAuth, plugin} from './consumer.ts'
 export const client=createAuthClient({plugins:[contactClient<typeof auth>()]})
+export const defaultsClient=createAuthClient({plugins:[contactClient<typeof defaultsAuth>()]})
+type ReadonlyTupleAuth = { options: { plugins?: readonly [typeof plugin] | undefined } }
+export const readonlyClient=createAuthClient({plugins:[contactClient<ReadonlyTupleAuth>()]})
+export const unparameterizedClient=createAuthClient({plugins:[contactClient()]})
+void defaultsClient.contact.issue.create({data:{title:'ok',kind:'idea',payload:{ok:true}}})
+void defaultsClient.contact.issue.transition({id:'x',revision:0,state:'done'})
+const checkClientCreateChanges: ContactCreateChanges<{ title: { type: 'string' } }> = { title: 'ok' }
+void checkClientCreateChanges
+// @ts-expect-error inherited defaults.idempotency: false rejects idempotencyKey
+void defaultsClient.contact.issue.create({data:{title:'ok',kind:'idea',payload:{ok:true}},idempotencyKey:'no'})
+// @ts-expect-error inherited defaults.states only permits queued or done
+void defaultsClient.contact.issue.transition({id:'x',revision:0,state:'closed'})
 void client.contact.create({model:'feedback',data:{score:'4',label:'hi'},idempotencyKey:crypto.randomUUID()}).then(({data})=>{
-  if(data && !data.replayed && data.record){ const n:number=data.record.score; void n
+  if(data && !data.replayed && data.record){ const n:number=data.record.score; const r:string=data.record.resolved; const s:ContactHookStatus=data.hooks.status; void n; void r; void s
     // @ts-expect-error output is a number
     const bad:string=data.record.score; void bad
   }
 })
+void readonlyClient.contact.feedback.list({}).then(({data})=>{ if(data){ const hasMore:boolean=data.hasMore; void hasMore } })
+type FeedbackPage=ContactListResult<{ feedback: { fields: { score: { type: 'number' } }; states: { received: unknown } } }>
+type BulkOut=ContactBulkResult
+const checkListHasMore = (page: FeedbackPage): boolean => page.hasMore
+const checkBulkOut = (out: BulkOut) => out.results
+void checkListHasMore; void checkBulkOut
 // @ts-expect-error state keys are literal
 void client.contact.transition({model:'feedback',id:'x',revision:0,state:'closed'})
 // @ts-expect-error management method is server-only
@@ -232,7 +359,22 @@ void client.maintainContact({})
                 join(consumer, 'type-soundness.ts'),
                 (await readFile(join(root, 'test/type-soundness.ts'), 'utf8'))
                     .replaceAll('../packages/better-contact/src/index', 'better-contact')
+                    .replaceAll('../packages/better-contact/src/client-query', 'better-contact/client/query')
                     .replaceAll('../packages/better-contact/src/client', 'better-contact/client'),
+            )
+            await writeFile(
+                join(consumer, 'client-only.ts'),
+                `export { contactClient } from 'better-contact/client'
+`,
+            )
+            await writeFile(
+                join(consumer, 'client-query-bundle.ts'),
+                `import { createAuthClient } from 'better-auth/client'
+import { contactClient } from 'better-contact/client'
+import { contactQueryClient } from 'better-contact/client/query'
+import type { auth } from './consumer.ts'
+export const queryClient = createAuthClient({ plugins: [contactClient<typeof auth>(), contactQueryClient<typeof auth>()] })
+`,
             )
             run(process.execPath, [join(consumer, 'node_modules/typescript/bin/tsc'), '--noEmit'], consumer)
             run(process.execPath, ['consumer.ts'], consumer)
@@ -297,10 +439,20 @@ export const auth=betterAuth({plugins:[contact({models:{report:{schema:{modelNam
             expect(await readFile(join(consumer, 'disabled-schema.ts'), 'utf8')).not.toMatch(
                 /submissionToken|submissionFingerprint|submission_token|submission_fingerprint|contact__receipt/u,
             )
-            run('bun', ['build', 'client.ts', '--target', 'browser', '--outdir', 'bundle'], consumer)
-            expect(await readFile(join(consumer, 'bundle/client.js'), 'utf8')).not.toMatch(
-                /createAuthEndpoint|node:sqlite|createService|packed-contact-secret/u,
+            run('bun', ['build', 'client-only.ts', '--target', 'browser', '--outdir', 'bundle-only'], consumer)
+            const bundledClientOnly = await readFile(join(consumer, 'bundle-only/client-only.js'), 'utf8')
+            expect(bundledClientOnly).not.toMatch(
+                /createAuthEndpoint|node:sqlite|createService|nanostores|useAuthQuery|contactQueryClient|client-query|createContactSubmitter|mutateContactRecord|applyContactBulkResult|buildContactListQuery/u,
             )
+            run('bun', ['build', 'client.ts', '--target', 'browser', '--outdir', 'bundle'], consumer)
+            const bundledClient = await readFile(join(consumer, 'bundle/client.js'), 'utf8')
+            expect(bundledClient).not.toMatch(
+                /createAuthEndpoint|node:sqlite|createService|packed-contact-secret|contactQueryClient|client-query|createContactSubmitter|mutateContactRecord|applyContactBulkResult|buildContactListQuery/u,
+            )
+            run('bun', ['build', 'client-query-bundle.ts', '--target', 'browser', '--outdir', 'bundle-query'], consumer)
+            const bundledQuery = await readFile(join(consumer, 'bundle-query/client-query-bundle.js'), 'utf8')
+            expect(bundledQuery).not.toMatch(/createAuthEndpoint|node:sqlite|createService|packed-contact-secret/u)
+            expect(bundledQuery).toMatch(/contact-query/u)
             expect(await hash()).toBe(before)
             process.stdout.write(
                 `PASS consumer Node ${process.version}, ${manager}, Better Auth ${installedAuth.version}, artifact ${before}\n`,

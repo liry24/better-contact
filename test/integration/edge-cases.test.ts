@@ -122,24 +122,49 @@ it('rejects non-native validator output and lossy JSON before writing; supports 
     const base = { value: '3', kind: 'idea' }
     const sparse: unknown[] = []
     sparse.length = 2
+    const withGetter = Object.defineProperty({}, 'a', {
+        enumerable: true,
+        get: () => 1,
+    })
+    const withNonEnumerable = Object.defineProperty({}, 'hidden', {
+        enumerable: false,
+        value: 1,
+    })
+    const withProto: unknown = JSON.parse('{"__proto__":1}')
     for (const metadata of [
         'text',
         '2026-10-05T01:02:03.123Z',
         3,
         true,
-        { a: undefined },
+        [undefined],
+        { a: [undefined] },
         { a: NaN },
         { a: new Date() },
         sparse,
         { [Symbol('x')]: 1 },
+        withProto,
+        { constructor: 1 },
+        { prototype: 1 },
+        withGetter,
+        withNonEnumerable,
     ])
         await expect(send({ ...base, metadata })).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
     await expect(send({ ...base, value: 'bad' })).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
     await expect(send({ ...base, kind: 'other' })).rejects.toMatchObject({ body: { code: 'CONTACT_FIELDS' } })
+    const emptyObj = await send({ ...base, metadata: { a: undefined } })
+    expect(emptyObj).toMatchObject({
+        record: { value: 3, kind: 'idea', metadata: {} },
+    })
+    expect('a' in ((emptyObj.record?.metadata ?? {}) as Record<string, unknown>)).toBe(false)
+    const nestedNormalized = await send({
+        ...base,
+        metadata: { a: 1, b: undefined, nested: { c: undefined, d: [1, { e: undefined, f: true }] } },
+    })
+    expect(nestedNormalized.record?.metadata).toStrictEqual({ a: 1, nested: { d: [1, { f: true }] } })
     expect(await send({ ...base, tags: ['one'], metadata: { key: 1 } })).toMatchObject({
         record: { value: 3, kind: 'idea', tags: ['one'], metadata: { key: 1 } },
     })
-    expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(1)
+    expect(app.database.prepare('SELECT count(*) AS total FROM contact_feedback').get()?.total).toBe(3)
 })
 
 it('runs an application abuse guard on both HTTP and direct calls before persistence', async () => {

@@ -7,7 +7,7 @@
             "ignoreDependencies": ["auth"]
         },
         "packages/better-contact": {
-            "entry": ["src/{index,client}.ts!"],
+            "entry": ["src/{index,client,client-query}.ts!"],
             "project": ["src/**/*.ts!", "*.config.ts"],
             "ignoreDependencies": ["@arethetypeswrong/cli", "publint"]
         }

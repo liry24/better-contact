@@ -1,0 +1,363 @@
+import { createAuthClient } from 'better-auth/client'
+import { expect, it } from 'vite-plus/test'
+
+import { contactClient } from '../../packages/better-contact/src/client'
+import { contactQueryClient } from '../../packages/better-contact/src/client-query'
+import { contactPolicy, defineStates, userReference } from '../../packages/better-contact/src/index'
+import { setup } from '../utils'
+
+const waitFor = async (predicate: () => boolean, timeoutMs = 2000) => {
+    const start = Date.now()
+    while (!predicate()) {
+        if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for reactive query state')
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+}
+
+it('supports auth: optional and auth: required list queries, pagination, atomListeners, stale cancellation, and disposal', async () => {
+    const app = await setup({
+        models: {
+            board: {
+                idempotency: false,
+                fields: {
+                    title: { type: 'string' },
+                    category: { type: 'string' },
+                },
+                states: defineStates(['open', 'archived']),
+                list: {
+                    filters: ['state', 'category'],
+                    orderBy: ['createdAt'],
+                    search: ['title'],
+                    count: true,
+                },
+                access: {
+                    create: contactPolicy.anyone(),
+                    list: () => ({ where: [] }),
+                    transition: contactPolicy.anyone(),
+                },
+            },
+            inbox: {
+                idempotency: false,
+                schema: userReference('set null'),
+                fields: { body: { type: 'string' } },
+                states: defineStates(['unread', 'read']),
+                list: {
+                    filters: ['state'],
+                    orderBy: ['createdAt'],
+                    count: true,
+                },
+                access: {
+                    create: contactPolicy.authenticated(),
+                    list: contactPolicy.ownList(),
+                    transition: contactPolicy.owner(),
+                },
+            },
+        },
+    })
+
+    try {
+        // Seed 3 board rows so pagination has 2 pages at limit=2.
+        await app.auth.api.createContact({ body: { model: 'board', data: { title: 'first', category: 'bug' } } })
+        await app.auth.api.createContact({ body: { model: 'board', data: { title: 'second', category: 'bug' } } })
+        await app.auth.api.createContact({ body: { model: 'board', data: { title: 'third', category: 'idea' } } })
+
+        // 1. auth: 'optional' works immediately when unauthenticated/anonymous.
+        let listCalls = 0
+        let delayFirst = false
+        let releaseFirst!: () => void
+        const firstGate = new Promise<void>((resolve) => {
+            releaseFirst = resolve
+        })
+
+        const anonClient = createAuthClient({
+            baseURL: 'http://localhost:3000',
+            plugins: [contactClient<typeof app.auth>(), contactQueryClient<typeof app.auth>()],
+            fetchOptions: {
+                customFetchImpl: async (input, init) => {
+                    const req = new Request(input, init)
+                    if (new URL(req.url).pathname.endsWith('/contact/list')) {
+                        listCalls++
+                        if (delayFirst && listCalls === 1) {
+                            await firstGate
+                        }
+                    }
+                    return app.auth.handler(req)
+                },
+            },
+        })
+
+        const boardQuery = anonClient.contactQuery.createListQuery(
+            'board',
+            { limit: 2, count: true, orderBy: { field: 'createdAt', direction: 'asc' } },
+            { auth: 'optional' },
+        )
+        const unsubBoard = boardQuery.list.listen(() => {})
+        await waitFor(() => !boardQuery.list.get().isPending && boardQuery.list.get().data !== null)
+        expect(boardQuery.list.get().data?.records).toHaveLength(2)
+        expect(boardQuery.list.get().data?.hasMore).toBe(true)
+        expect(boardQuery.list.get().data?.count).toBe(3)
+        expect(boardQuery.list.get().data?.records[0]?.createdAt).toBeInstanceOf(Date)
+
+        // nextPage and resetPage work cleanly; setQuery resets cursor unless explicitly supplied.
+        await boardQuery.nextPage()
+        expect(boardQuery.list.get().data?.records).toHaveLength(1)
+        expect(boardQuery.list.get().data?.hasMore).toBe(false)
+
+        await boardQuery.resetPage()
+        expect(boardQuery.list.get().data?.records).toHaveLength(2)
+
+        // Out-of-order stale response cancellation on rapid setQuery calls.
+        listCalls = 0
+        delayFirst = true
+        const pSlow = boardQuery.setQuery({ filters: { category: 'bug' }, limit: 10 })
+        const pFast = boardQuery.setQuery({ filters: { category: 'idea' }, limit: 10 })
+        await pFast
+        releaseFirst()
+        await pSlow
+        expect(boardQuery.list.get().data?.records.map((r) => r.category)).toEqual(['idea'])
+
+        // Mutation via contactClient triggers atomListeners invalidation and refetches boardQuery.
+        await anonClient.contact.board.create({ data: { title: 'fourth', category: 'idea' } })
+        await waitFor(() => (boardQuery.list.get().data?.records.length ?? 0) === 2)
+        expect(boardQuery.list.get().data?.records.map((r) => r.title)).toContain('fourth')
+
+        boardQuery.dispose()
+        unsubBoard()
+
+        // 2. auth: 'required' waits for authenticated session before sending setQuery/refetch requests.
+        const user = await app.user()
+        await app.auth.api.createContact({
+            headers: user.headers,
+            body: { model: 'inbox', data: { body: 'secret message' } },
+        })
+        let authListRequests = 0
+        const authClient = createAuthClient({
+            baseURL: 'http://localhost:3000',
+            plugins: [contactClient<typeof app.auth>(), contactQueryClient<typeof app.auth>()],
+            fetchOptions: {
+                headers: user.headers,
+                customFetchImpl: (input, init) => {
+                    const req = new Request(input, init)
+                    if (new URL(req.url).pathname.endsWith('/contact/list')) {
+                        authListRequests++
+                    }
+                    return app.auth.handler(req)
+                },
+            },
+        })
+
+        const inboxQuery = authClient.contactQuery.createListQuery('inbox', { count: true }, { auth: 'required' })
+        const unsubInbox = inboxQuery.list.listen(() => {})
+
+        // While session is null/pending, setQuery must NOT send an unauthenticated /contact/list request.
+        await inboxQuery.setQuery({ filters: { state: 'unread' } })
+        expect(authListRequests).toBe(0)
+
+        // Once session becomes authenticated, listener fetches with the updated setQuery parameters!
+        authClient.$store.atoms.session?.set({
+            data: {
+                user: {
+                    id: user.id,
+                    email: 'u@example.com',
+                    name: 'U',
+                    emailVerified: true,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+                session: {
+                    id: 's1',
+                    userId: user.id,
+                    token: 't1',
+                    expiresAt: new Date(Date.now() + 60_000),
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+            },
+            error: null,
+            isPending: false,
+            isRefetching: false,
+            refetch: async () => {},
+        })
+        await waitFor(() => authListRequests === 1 && !inboxQuery.list.get().isPending)
+        expect(inboxQuery.list.get().data?.records).toHaveLength(1)
+        expect(inboxQuery.list.get().data?.records[0]?.body).toBe('secret message')
+
+        // Signing out clears data without errors.
+        authClient.$store.atoms.session?.set({
+            data: null,
+            error: null,
+            isPending: false,
+            isRefetching: false,
+            refetch: async () => {},
+        })
+        expect(inboxQuery.list.get().data).toBeNull()
+        expect(inboxQuery.list.get().isPending).toBe(false)
+
+        inboxQuery.dispose()
+        unsubInbox()
+
+        // 3. prevPage/hasPrev cursor history across 3 pages.
+        const pageView = anonClient.contactQuery.createListQuery(
+            'board',
+            { limit: 1, orderBy: { field: 'createdAt', direction: 'asc' } },
+            { auth: 'optional' },
+        )
+        const unsubPageView = pageView.list.listen(() => {})
+        await waitFor(() => !pageView.list.get().isPending && pageView.list.get().data !== null)
+        expect(pageView.hasPrev).toBe(false)
+        const page1Id = pageView.list.get().data?.records[0]?.id
+        await pageView.nextPage()
+        expect(pageView.hasPrev).toBe(true)
+        const page2Id = pageView.list.get().data?.records[0]?.id
+        await pageView.nextPage()
+        expect(pageView.hasPrev).toBe(true)
+        const page3Id = pageView.list.get().data?.records[0]?.id
+        expect(new Set([page1Id, page2Id, page3Id]).size).toBe(3)
+
+        await pageView.prevPage()
+        expect(pageView.list.get().data?.records[0]?.id).toBe(page2Id)
+        expect(pageView.hasPrev).toBe(true)
+        await pageView.prevPage()
+        expect(pageView.list.get().data?.records[0]?.id).toBe(page1Id)
+        expect(pageView.hasPrev).toBe(false)
+
+        await pageView.nextPage()
+        expect(pageView.hasPrev).toBe(true)
+        await pageView.resetPage()
+        expect(pageView.hasPrev).toBe(false)
+        expect(pageView.list.get().data?.records[0]?.id).toBe(page1Id)
+        pageView.dispose()
+        unsubPageView()
+
+        // 4. Signing out or directly switching accounts after nextPage() resets cursor and never leaks previous user's records on error.
+        const userA = await app.user()
+        const userB = await app.user()
+        for (let i = 0; i < 3; i++) {
+            await app.auth.api.createContact({
+                headers: userA.headers,
+                body: { model: 'inbox', data: { body: `user-a-${i}` } },
+            })
+        }
+        await app.auth.api.createContact({
+            headers: userB.headers,
+            body: { model: 'inbox', data: { body: 'user-b-0' } },
+        })
+
+        let currentHeaders = userA.headers
+        let failUserBRequests = false
+        const switchedClient = createAuthClient({
+            baseURL: 'http://localhost:3000',
+            plugins: [contactClient<typeof app.auth>(), contactQueryClient<typeof app.auth>()],
+            fetchOptions: {
+                customFetchImpl: async (input, init) => {
+                    if (failUserBRequests && new URL(new Request(input, init).url).pathname.endsWith('/contact/list')) {
+                        return Response.json({ code: 'CONTACT_ACCESS_DENIED', message: 'Forbidden' }, { status: 403 })
+                    }
+                    const req = new Request(input, init)
+                    for (const [k, v] of currentHeaders.entries()) {
+                        req.headers.set(k, v)
+                    }
+                    return app.auth.handler(req)
+                },
+            },
+        })
+        switchedClient.$store.atoms.session?.set({
+            data: {
+                user: {
+                    id: userA.id,
+                    email: 'a@example.com',
+                    name: 'A',
+                    emailVerified: true,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+                session: {
+                    id: 'sa',
+                    userId: userA.id,
+                    token: 'ta',
+                    expiresAt: new Date(Date.now() + 60_000),
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+            },
+            error: null,
+            isPending: false,
+            isRefetching: false,
+            refetch: async () => {},
+        })
+
+        const switchQuery = switchedClient.contactQuery.createListQuery('inbox', { limit: 2 }, { auth: 'required' })
+        const unsubSwitch = switchQuery.list.listen(() => {})
+        await waitFor(() => !switchQuery.list.get().isPending && switchQuery.list.get().data !== null)
+        expect(switchQuery.list.get().data?.records).toHaveLength(2)
+        await switchQuery.nextPage()
+        expect(switchQuery.hasPrev).toBe(true)
+        expect(switchQuery.list.get().data?.records).toHaveLength(1)
+
+        // Direct user A -> user B switch clears user A data & cursor immediately and fetches user B cleanly.
+        currentHeaders = userB.headers
+        switchedClient.$store.atoms.session?.set({
+            data: {
+                user: {
+                    id: userB.id,
+                    email: 'b@example.com',
+                    name: 'B',
+                    emailVerified: true,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+                session: {
+                    id: 'sb',
+                    userId: userB.id,
+                    token: 'tb',
+                    expiresAt: new Date(Date.now() + 60_000),
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+            },
+            error: null,
+            isPending: false,
+            isRefetching: false,
+            refetch: async () => {},
+        })
+        expect(switchQuery.hasPrev).toBe(false)
+        expect(switchQuery.list.get().data).toBeNull()
+        await waitFor(() => !switchQuery.list.get().isPending && switchQuery.list.get().data !== null)
+        expect(switchQuery.list.get().error).toBeNull()
+        expect(switchQuery.list.get().data?.records.map((r) => r.body)).toEqual(['user-b-0'])
+
+        // Switching to a third failing session keeps data as null in onError (never leaks User B data).
+        failUserBRequests = true
+        switchedClient.$store.atoms.session?.set({
+            data: {
+                user: {
+                    id: 'user-c',
+                    email: 'c@example.com',
+                    name: 'C',
+                    emailVerified: true,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+                session: {
+                    id: 'sc',
+                    userId: 'user-c',
+                    token: 'tc',
+                    expiresAt: new Date(Date.now() + 60_000),
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                },
+            },
+            error: null,
+            isPending: false,
+            isRefetching: false,
+            refetch: async () => {},
+        })
+        await waitFor(() => !switchQuery.list.get().isPending && switchQuery.list.get().error !== null)
+        expect(switchQuery.list.get().data).toBeNull()
+
+        switchQuery.dispose()
+        unsubSwitch()
+    } finally {
+        app.close()
+    }
+})
