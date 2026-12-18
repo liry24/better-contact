@@ -1,9 +1,10 @@
 {
+    "$schema": "https://unpkg.com/knip@6/schema.json",
     "ignoreExportsUsedInFile": true,
     "workspaces": {
         ".": {
             "entry": ["test/**/*.test.ts", "test/types.ts", "test/type-soundness.ts"],
-            "project": ["*.ts", "test/**/*.ts"],
+            "project": ["*.ts", "scripts/**/*.mjs", "test/**/*.ts"],
             "ignoreDependencies": ["auth"]
         },
         "packages/better-feedback": {

@@ -64,9 +64,9 @@ it('rejects aliases that collide or change authoritative base field semantics', 
         { fields: { userId: { references: { model: 'session', field: 'id' } } } },
         { fields: { state: { fieldName: 'text' } } },
     ])
-        expect(() => feedback({ models: { report: { idempotency: false as const, ...base, schema } } } as any)).toThrow(
-            /feedback/iu,
-        )
+        expect(() =>
+            feedback({ models: { report: { idempotency: false as const, ...base, schema } } } as never),
+        ).toThrow(/feedback/iu)
     expect(() =>
         feedback({
             models: {

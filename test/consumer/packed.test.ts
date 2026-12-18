@@ -196,7 +196,7 @@ list: ()=>({where:[]}),
 transition: ()=>true
 } },
 }})
-export const auth = betterAuth({ database, baseURL: 'http://localhost:3000', secret: 'packed-feedback-secret-more-than-thirty-two-characters', plugins: [plugin], logger:{disabled:true} })
+export const auth = betterAuth({ database, baseURL: 'http://localhost:3000', secret: 'packed-feedback-secret-more-than-thirty-two-characters', advanced: { disableOriginCheck: false, disableCSRFCheck: false }, plugins: [plugin], logger:{disabled:true} })
 await (await getMigrations(auth.options)).runMigrations()
 const body={model:'feedback' as const,data:{score:'4',label:' hi '},idempotencyKey:crypto.randomUUID()}
 const first=await auth.api.createFeedback({body})
@@ -268,6 +268,7 @@ export const defaultsAuth = betterAuth({
   database: defaultsDb,
   baseURL: 'http://localhost:3000',
   secret: 'packed-defaults-secret-more-than-thirty-two-characters',
+  advanced: { disableOriginCheck: false, disableCSRFCheck: false },
   logger: { disabled: true },
   plugins: [
     feedback({

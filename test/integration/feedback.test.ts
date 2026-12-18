@@ -123,17 +123,17 @@ it('persists real native columns and async validators, defaults, mappings and tr
     ]) {
         await expect(
             app.auth.api.createFeedback({
-                body: { model: 'feedback', data: { text: 'hi', rating: '3', ...spoof } } as any,
+                body: { model: 'feedback', data: { text: 'hi', rating: '3', ...spoof } } as never,
             }),
         ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
     }
     await expect(
         app.auth.api.updateFeedback({
-            body: { model: 'feedback', id, revision: 0, data: { state: 'reviewed' } } as any,
+            body: { model: 'feedback', id, revision: 0, data: { state: 'reviewed' } } as never,
         }),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
     await expect(
-        app.auth.api.updateFeedback({ body: { model: 'feedback', id, revision: 0, data: { priority: 1 } } as any }),
+        app.auth.api.updateFeedback({ body: { model: 'feedback', id, revision: 0, data: { priority: 1 } } as never }),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
     const managed = await app.auth.api.maintainFeedback({
         body: { operation: 'update', model: 'feedback', id, revision: 0, data: { priority: 1 } },
@@ -215,7 +215,7 @@ it('uses authoritative sessions and per-operation policies for HTTP and direct A
                     items: [
                         { ...target, operation: 'transition', revision: 0, state: 'reviewed' },
                         { ...target, operation: 'update', revision: 0, data: { state: 'reviewed' } },
-                    ] as any,
+                    ] as never,
                 },
             })
         ).results.map((row) => row.status),
@@ -287,7 +287,7 @@ it('orders custom state hooks, rejects before persistence, skips no-ops and repo
     ).toMatchObject({ changed: false })
     expect(calls).toEqual([])
     await expect(
-        app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'unknown' } } as any),
+        app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'unknown' } } as never),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_STATE' } })
     await expect(
         app.auth.api.transitionFeedback({ body: { ...target, revision: 0, state: 'blocked' } }),
@@ -371,7 +371,7 @@ it('scopes before pagination, isolates owners and rejects unsupported scopes and
                     create: ({ session }) => !!session,
                     list: ({ session }) =>
                         unsafe
-                            ? ({ where: [{ field: 'userId', value: session!.user.id, connector: 'OR' }] } as any)
+                            ? ({ where: [{ field: 'userId', value: session!.user.id, connector: 'OR' }] } as never)
                             : session
                               ? { where: [{ field: 'userId', value: session.user.id }] }
                               : false,
@@ -466,7 +466,7 @@ it('guards size/rate, validates defaults/async output and preserves accepted sub
         app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 'x'.repeat(100) } } }),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_SIZE' } })
     await expect(
-        app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 42 } } } as any),
+        app.auth.api.createFeedback({ body: { model: 'feedback', data: { text: 42 } } } as never),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_VALIDATION' } })
     await app.auth.api.createFeedback({ body })
     await expect(app.auth.api.createFeedback({ body })).rejects.toMatchObject({ body: { code: 'FEEDBACK_RATE_LIMIT' } })
@@ -595,7 +595,7 @@ it('validates fields with validate shorthand and resolves input:false fields in 
 
     await expect(
         app.auth.api.createFeedback({
-            body: { model: 'ticket', data: { subject: 'help', clientIp: 'spoofed' } } as any,
+            body: { model: 'ticket', data: { subject: 'help', clientIp: 'spoofed' } } as never,
             headers: user.headers,
         }),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
@@ -807,7 +807,7 @@ it('supports maintainFeedback operation create with managed fields, state overri
                 model: 'keyed',
                 state: 'unknown-state',
                 data: { body: 'bad' },
-            } as any,
+            } as never,
         }),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_STATE' } })
     await expect(
@@ -817,7 +817,7 @@ it('supports maintainFeedback operation create with managed fields, state overri
                 model: 'unkeyed',
                 idempotencyKey: 'unkeyed-test-key-001',
                 data: { title: 'hello' },
-            } as any,
+            } as never,
         }),
     ).rejects.toMatchObject({ body: { code: 'FEEDBACK_IDEMPOTENCY_DISABLED' } })
 })
@@ -1155,6 +1155,7 @@ it('inherits shared model defaults, supports overrides, and reads custom Feedbac
         database,
         baseURL: 'http://localhost:3000',
         secret: 'test-feedback-secret-at-least-thirty-two-characters',
+        advanced: { disableOriginCheck: false, disableCSRFCheck: false },
         user: {
             additionalFields: {
                 role: { type: 'string', required: false, defaultValue: 'member' },
@@ -1356,7 +1357,7 @@ it('bypasses feedbackResponse on direct auth.api calls while returning 500 FEEDB
                     read: allow,
                     list: () =>
                         invalidScope
-                            ? ({ where: [{ field: 'label', value: 'x', connector: 'OR' }] } as any)
+                            ? ({ where: [{ field: 'label', value: 'x', connector: 'OR' }] } as never)
                             : { where: [] },
                     update: allow,
                 },
@@ -1429,6 +1430,7 @@ it('logs after-hook failures via context logger and delivers operation in onHook
         database,
         baseURL: 'http://localhost:3000',
         secret: 'hook-logger-test-secret-at-least-thirty-two-characters',
+        advanced: { disableOriginCheck: false, disableCSRFCheck: false },
         logger: {
             level: 'error',
             log(level, message, ...args) {
@@ -1635,6 +1637,7 @@ it('skips single-use guard on idempotency replay and runs Turnstile guard + pres
         database,
         baseURL: 'http://localhost:3000',
         secret: 'presets-integration-secret-at-least-thirty-two-chars',
+        advanced: { disableOriginCheck: false, disableCSRFCheck: false },
         user: {
             additionalFields: {
                 role: { type: 'string', required: false, defaultValue: 'member' },

@@ -118,7 +118,7 @@ it('rejects non-native validator output and lossy JSON before writing; supports 
         },
     })
     cleanups.push(app.close)
-    const send = (data: unknown) => app.auth.api.createFeedback({ body: { model: 'feedback', data } as any })
+    const send = (data: unknown) => app.auth.api.createFeedback({ body: { model: 'feedback', data } as never })
     const base = { value: '3', kind: 'idea' }
     const sparse: unknown[] = []
     sparse.length = 2

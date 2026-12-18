@@ -18,6 +18,7 @@ export async function verifyTransport(database: NonNullable<BetterAuthOptions['d
         database,
         baseURL: 'http://localhost:3000',
         secret: 'transport-test-secret-at-least-thirty-two-characters',
+        advanced: { disableOriginCheck: false, disableCSRFCheck: false },
         logger: { disabled: true },
         plugins: [
             feedback({
