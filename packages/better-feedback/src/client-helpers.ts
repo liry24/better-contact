@@ -67,18 +67,23 @@ type ExtractResultRecord<T> =
 const keyPattern = /^[A-Za-z0-9_-]{16,128}$/u
 
 function canonicalValue(value: unknown, seen = new Set<object>()): unknown {
-    if (value === undefined) return ['u']
-    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
-    if (typeof value === 'number') {
-        if (Number.isNaN(value)) return ['n', 'NaN']
-        if (Object.is(value, -0)) return 0
-        return Number.isFinite(value) ? value : ['n', String(value)]
+    if (value === null || value === undefined || typeof value !== 'object') {
+        switch (typeof value) {
+            case 'undefined':
+                return ['u']
+            case 'number':
+                return Number.isFinite(value) ? value : ['n', String(value)]
+            case 'bigint':
+                return ['b', value.toString()]
+            case 'symbol':
+                return ['s', value.description ?? '']
+            case 'function':
+                return ['f', value.name]
+            default:
+                return value
+        }
     }
-    if (typeof value === 'bigint') return ['b', value.toString()]
     if (value instanceof Date) return ['d', Number.isFinite(value.getTime()) ? value.toISOString() : 'invalid']
-    if (typeof value === 'symbol') return ['s', value.description ?? '']
-    if (typeof value === 'function') return ['f', value.name]
-    if (typeof value !== 'object') return ['x']
     if (seen.has(value)) return ['cycle']
     seen.add(value)
     if (Array.isArray(value)) {
@@ -503,37 +508,34 @@ export function buildFeedbackListQuery<D extends FeedbackDefinition = FeedbackDe
     if (query.limit !== undefined) {
         out.limit = query.limit
     }
-    if (query.filters !== undefined) {
-        const normalizedFilters: FeedbackScopeTerm[] = []
-        if (Array.isArray(query.filters)) {
-            for (const term of query.filters) {
-                if (term === undefined) continue
-                if (Array.isArray(term.value)) {
-                    if (term.value.length === 0 || !isFilterArrayValue(term.value)) continue
-                } else if (!isScalarFilterValue(term.value)) {
-                    continue
-                }
-                normalizedFilters.push({
-                    field: term.field,
-                    value: term.value,
-                    ...(term.operator !== undefined ? { operator: term.operator } : {}),
-                })
+    const normalizedFilters: FeedbackScopeTerm[] = []
+    if (Array.isArray(query.filters)) {
+        for (const term of query.filters) {
+            if (term === undefined) continue
+            if (Array.isArray(term.value)) {
+                if (term.value.length === 0 || !isFilterArrayValue(term.value)) continue
+            } else if (!isScalarFilterValue(term.value)) {
+                continue
             }
-        } else if (typeof query.filters === 'object' && query.filters !== null) {
-            for (const [field, value] of Object.entries(query.filters)) {
-                if (value === undefined) continue
-                if (Array.isArray(value)) {
-                    if (value.length > 0 && isFilterArrayValue(value)) {
-                        normalizedFilters.push({ field, operator: 'in', value })
-                    }
-                } else if (isScalarFilterValue(value)) {
-                    normalizedFilters.push({ field, value })
+            normalizedFilters.push({
+                field: term.field,
+                value: term.value,
+                ...(term.operator !== undefined ? { operator: term.operator } : {}),
+            })
+        }
+    } else if (typeof query.filters === 'object' && query.filters !== null) {
+        for (const [field, value] of Object.entries(query.filters)) {
+            if (Array.isArray(value)) {
+                if (value.length > 0 && isFilterArrayValue(value)) {
+                    normalizedFilters.push({ field, operator: 'in', value })
                 }
+            } else if (isScalarFilterValue(value)) {
+                normalizedFilters.push({ field, value })
             }
         }
-        if (normalizedFilters.length > 0) {
-            out.filters = normalizedFilters
-        }
+    }
+    if (normalizedFilters.length > 0) {
+        out.filters = normalizedFilters
     }
     if (query.orderBy !== undefined) {
         out.orderBy = { field: query.orderBy.field, direction: query.orderBy.direction }

@@ -48,8 +48,12 @@ type ServerModels<A extends { options: { plugins?: readonly BetterAuthPlugin[] |
 
 const feedbackMutationPattern = /^\/feedback\/(?:[a-z][a-z0-9-]*\/)?(?:create|update|transition|delete|bulk)$/u
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object'
+}
+
 function normalizeQueryError(error: unknown): FeedbackError {
-    if (error !== null && typeof error === 'object') {
+    if (isRecord(error)) {
         const normalized: FeedbackError = {}
         if ('code' in error && typeof error.code === 'string') normalized.code = error.code
         if ('message' in error && typeof error.message === 'string') normalized.message = error.message
@@ -64,41 +68,25 @@ function normalizeQueryError(error: unknown): FeedbackError {
 }
 
 type SessionState = {
-    hasSession: boolean
     isPending: boolean
-    userId: string | null
-    sessionId: string | null
     authKey: string | null
 }
 
 function parseSessionState(state: unknown): SessionState {
-    if (state === null || typeof state !== 'object') {
-        return { hasSession: false, isPending: false, userId: null, sessionId: null, authKey: null }
+    if (!isRecord(state)) {
+        return { isPending: false, authKey: null }
     }
     const isPending = 'isPending' in state && state.isPending === true
     const data = 'data' in state ? state.data : null
-    if (data !== null && typeof data === 'object') {
-        let userId: string | null = null
-        if ('user' in data && data.user !== null && typeof data.user === 'object') {
-            if ('id' in data.user && typeof data.user.id === 'string') {
-                userId = data.user.id
-            }
-        }
-        let sessionId: string | null = null
-        if ('session' in data && data.session !== null && typeof data.session === 'object') {
-            if ('id' in data.session && typeof data.session.id === 'string') {
-                sessionId = data.session.id
-            }
-        }
+    if (isRecord(data)) {
+        const userId = isRecord(data.user) && typeof data.user.id === 'string' ? data.user.id : ''
+        const sessionId = isRecord(data.session) && typeof data.session.id === 'string' ? data.session.id : ''
         return {
-            hasSession: true,
             isPending,
-            userId,
-            sessionId,
-            authKey: `${userId ?? ''}\0${sessionId ?? ''}`,
+            authKey: `${userId}\0${sessionId}`,
         }
     }
-    return { hasSession: false, isPending, userId: null, sessionId: null, authKey: null }
+    return { isPending, authKey: null }
 }
 
 function readAtomSnapshot(sessionAtom: { get: () => unknown; value?: unknown } | undefined): unknown {
@@ -187,48 +175,36 @@ export function feedbackQueryClient<
                     const authChanged = nextAuth.authKey !== lastAuth.authKey
                     const pendingChanged =
                         authMode === 'required' &&
-                        !nextAuth.hasSession &&
-                        (lastAuth.hasSession || lastAuth.isPending !== nextAuth.isPending)
-                    if (!authChanged && !pendingChanged) return false
-                    lastAuth = nextAuth
-                    if (authMode === 'required') {
-                        if (!nextAuth.hasSession) {
-                            resetSessionScope(nextAuth.isPending)
-                            return false
-                        }
-                        resetSessionScope(true)
-                        return true
+                        nextAuth.authKey === null &&
+                        lastAuth.isPending !== nextAuth.isPending
+                    let shouldFetch = false
+                    if (authChanged || pendingChanged) {
+                        lastAuth = nextAuth
+                        shouldFetch = authMode !== 'required' || nextAuth.authKey !== null
+                        resetSessionScope(shouldFetch || nextAuth.isPending)
                     }
-                    resetSessionScope(true)
-                    return true
+                    return shouldFetch
                 }
 
                 const hasSessionError = () => {
                     const state = readAtomSnapshot(sessionAtom)
-                    return (
-                        state !== null &&
-                        typeof state === 'object' &&
-                        'error' in state &&
-                        state.error !== null &&
-                        state.error !== undefined
-                    )
+                    return isRecord(state) && state.error !== null && state.error !== undefined
                 }
 
-                const canFetch = () => {
-                    if (disposed || staleUnmountedSession) return false
+                const resolveSessionAccess = () => {
                     syncSessionBoundary()
-                    if (authMode === 'optional') return true
-                    return lastAuth.hasSession
+                    return authMode === 'optional' || lastAuth.authKey !== null
                 }
+
+                const canFetch = () => !staleUnmountedSession && resolveSessionAccess()
 
                 const refetch = async (): Promise<void> => {
                     if (disposed) return
                     if (staleUnmountedSession) {
                         const snapshot = readAtomSnapshot(sessionAtom)
-                        const currentSession =
-                            snapshot !== null && typeof snapshot === 'object'
-                                ? (snapshot as { refetch?: (() => Promise<void>) | undefined })
-                                : undefined
+                        const currentSession = isRecord(snapshot)
+                            ? (snapshot as { refetch?: (() => Promise<void>) | undefined })
+                            : undefined
                         if (typeof currentSession?.refetch === 'function') {
                             try {
                                 await currentSession.refetch()
@@ -243,7 +219,6 @@ export function feedbackQueryClient<
                     if (disposed) return
                     if (!canFetch()) {
                         const sess = readSessionState(sessionAtom)
-                        if (!staleUnmountedSession) lastAuth = sess
                         setState({
                             data: null,
                             error: null,
@@ -274,7 +249,6 @@ export function feedbackQueryClient<
                                     isPending: currentState.data === null,
                                     isRefetching: true,
                                     error: null,
-                                    refetch,
                                 })
                             },
                             onSuccess(ctx: { data: unknown }) {
@@ -300,7 +274,7 @@ export function feedbackQueryClient<
                             },
                         })
                     } catch (error) {
-                        if (!isStale() && !controller.signal.aborted) {
+                        if (!isStale()) {
                             setState({
                                 data: currentState.data,
                                 error: normalizeQueryError(error),
@@ -318,7 +292,7 @@ export function feedbackQueryClient<
                 let currentState: State = {
                     data: null,
                     error: null,
-                    isPending: authMode === 'optional' || initialSession.hasSession || initialSession.isPending,
+                    isPending: authMode === 'optional' || initialSession.authKey !== null || initialSession.isPending,
                     isRefetching: false,
                     refetch,
                 }
@@ -333,11 +307,10 @@ export function feedbackQueryClient<
                         ? onSet(sessionAtom as Parameters<typeof onSet>[0], ({ newValue }) => {
                               if (disposed) return
                               if (
-                                  newValue !== null &&
-                                  typeof newValue === 'object' &&
-                                  (('isPending' in newValue && newValue.isPending === true) ||
-                                      ('isRefetching' in newValue && newValue.isRefetching === true) ||
-                                      ('error' in newValue && newValue.error !== null && newValue.error !== undefined))
+                                  isRecord(newValue) &&
+                                  (newValue.isPending === true ||
+                                      newValue.isRefetching === true ||
+                                      (newValue.error !== null && newValue.error !== undefined))
                               ) {
                                   return
                               }
@@ -357,11 +330,11 @@ export function feedbackQueryClient<
                     staleUnmountedSession = true
                     const nextAuth = readSessionState(sessionAtom)
                     lastAuth = { ...nextAuth, authKey: '\0stale\0' }
-                    resetSessionScope(authMode === 'optional' || nextAuth.hasSession || nextAuth.isPending)
+                    resetSessionScope(authMode === 'optional' || nextAuth.authKey !== null || nextAuth.isPending)
                 })
 
                 onMount(list, () => {
-                    if (disposed) return () => {}
+                    if (disposed) return undefined
                     syncSessionBoundary()
                     const mountedRevision = revision
                     let active = true
@@ -387,11 +360,7 @@ export function feedbackQueryClient<
                             if (disposed) return
                             const snapshot = readAtomSnapshot(sessionAtom)
                             const nextAuth = parseSessionState(snapshot)
-                            const isRefetching =
-                                snapshot !== null &&
-                                typeof snapshot === 'object' &&
-                                'isRefetching' in snapshot &&
-                                snapshot.isRefetching === true
+                            const isRefetching = isRecord(snapshot) && snapshot.isRefetching === true
                             if (
                                 (staleUnmountedSession && (nextAuth.isPending || isRefetching)) ||
                                 (isRefetching && nextAuth.authKey === lastAuth.authKey)
@@ -410,54 +379,56 @@ export function feedbackQueryClient<
                     return teardown
                 })
 
+                const navigate = async (allowed: boolean, update: () => void): Promise<void> => {
+                    if (disposed || !allowed) return
+                    update()
+                    epoch++
+                    await refetch()
+                }
+
                 return {
                     list,
                     get hasPrev() {
                         return cursorHistory.length > 0
                     },
                     refetch,
-                    async setQuery(next) {
-                        if (disposed) return
-                        epoch++
-                        cursorHistory = []
-                        currentQuery = {
-                            ...currentQuery,
-                            ...next,
-                            cursor: Object.hasOwn(next, 'cursor') ? next.cursor : undefined,
-                        }
-                        await refetch()
+                    setQuery(next) {
+                        return navigate(true, () => {
+                            cursorHistory = []
+                            currentQuery = {
+                                ...currentQuery,
+                                ...next,
+                                cursor: Object.hasOwn(next, 'cursor') ? next.cursor : undefined,
+                            }
+                        })
                     },
-                    async nextPage() {
-                        if (disposed) return
-                        const currentData = currentState.data
-                        if (!currentData?.hasMore || !currentData.nextCursor) return
-                        epoch++
-                        cursorHistory.push(currentQuery.cursor)
-                        currentQuery = {
-                            ...currentQuery,
-                            cursor: currentData.nextCursor,
-                        }
-                        await refetch()
+                    nextPage() {
+                        const nextCursor = currentState.data?.hasMore ? currentState.data.nextCursor : undefined
+                        return navigate(Boolean(nextCursor), () => {
+                            cursorHistory.push(currentQuery.cursor)
+                            currentQuery = {
+                                ...currentQuery,
+                                cursor: nextCursor ?? undefined,
+                            }
+                        })
                     },
-                    async prevPage() {
-                        if (disposed || cursorHistory.length === 0) return
-                        epoch++
-                        const prevCursor = cursorHistory.pop()
-                        currentQuery = {
-                            ...currentQuery,
-                            cursor: prevCursor,
-                        }
-                        await refetch()
+                    prevPage() {
+                        return navigate(cursorHistory.length > 0, () => {
+                            const prevCursor = cursorHistory.pop()
+                            currentQuery = {
+                                ...currentQuery,
+                                cursor: prevCursor,
+                            }
+                        })
                     },
-                    async resetPage() {
-                        if (disposed) return
-                        epoch++
-                        cursorHistory = []
-                        currentQuery = {
-                            ...currentQuery,
-                            cursor: undefined,
-                        }
-                        await refetch()
+                    resetPage() {
+                        return navigate(true, () => {
+                            cursorHistory = []
+                            currentQuery = {
+                                ...currentQuery,
+                                cursor: undefined,
+                            }
+                        })
                     },
                     dispose() {
                         if (disposed) return
