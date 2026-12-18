@@ -157,7 +157,6 @@ export const feedbackPolicy = {
         const allowNoop = options?.allowNoop ?? false
         const allowed = new Map<string, ReadonlySet<string>>()
         for (const from of Object.keys(transitions)) {
-            if (!Object.hasOwn(transitions, from)) continue
             // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Key is an own enumerable key of transitions.
             const targets = (transitions as Record<string, unknown>)[from]
             if (targets === undefined) continue

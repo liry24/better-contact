@@ -1,5 +1,5 @@
 {
     "extends": "../tsconfig.json",
     "compilerOptions": { "types": ["node"] },
-    "include": ["../packages/better-feedback/src", "../vite.config.ts", "./**/*.ts"]
+    "include": ["../packages/better-feedback/src", "../vite.config.ts", "../vitest.oracle.config.ts", "./**/*.ts"]
 }

@@ -83,19 +83,19 @@ export function hmacAnonymousScope(options: HmacAnonymousScopeOptions): Feedback
         }
         if (raw === null && cookieName) {
             const cookieValue = readCookie(headers.get('cookie'), cookieName)
-            if (cookieValue !== null && cookieValue.length > 0) {
+            if (cookieValue !== null) {
                 sourceTag = 'cookie'
                 raw = cookieValue
             }
         }
         if (raw === null && ipHeader) {
             const ipValue = readIpHeader(headers, ipHeader)
-            if (ipValue !== null && ipValue.length > 0) {
+            if (ipValue !== null) {
                 sourceTag = 'ipHeader'
                 raw = ipValue
             }
         }
-        if (sourceTag === null || raw === null || !raw.length) return null
+        if (sourceTag === null || raw === null) return null
         const payload = pack([
             'feedback-anon-hmac-v1',
             model,
@@ -172,24 +172,15 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Feedba
         const timer = setTimeout(() => {
             controller.abort()
         }, timeoutMs)
+        let body: unknown = null
         try {
             const response = await fetchFn(verifyUrl, {
                 method: 'POST',
                 body: params,
                 signal: controller.signal,
             })
-            if (!response.ok) {
-                throw APIError.from('FORBIDDEN', {
-                    code: 'FEEDBACK_TURNSTILE',
-                    message: 'Human verification failed',
-                })
-            }
-            const body: unknown = await response.json()
-            if (body === null || typeof body !== 'object' || !('success' in body) || body.success !== true) {
-                throw APIError.from('FORBIDDEN', {
-                    code: 'FEEDBACK_TURNSTILE',
-                    message: 'Human verification failed',
-                })
+            if (response.ok) {
+                body = await response.json()
             }
         } catch (error) {
             if (error instanceof APIError) throw error
@@ -199,6 +190,12 @@ export function turnstileGuard(options: TurnstileGuardOptions): (context: Feedba
             })
         } finally {
             clearTimeout(timer)
+        }
+        if (body === null || typeof body !== 'object' || !('success' in body) || body.success !== true) {
+            throw APIError.from('FORBIDDEN', {
+                code: 'FEEDBACK_TURNSTILE',
+                message: 'Human verification failed',
+            })
         }
     }
 }

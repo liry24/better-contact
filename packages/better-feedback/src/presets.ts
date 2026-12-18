@@ -228,14 +228,14 @@ function mergeUserSchema(
 ): NonNullable<FeedbackModel['schema']> {
     const base = userReference(onUserDelete ?? 'set null')
     if (!schema) return base
-    const mergedUserId =
-        schema.fields?.userId !== undefined ? { ...base.fields?.userId, ...schema.fields.userId } : base.fields?.userId
+    const baseUserId = base.fields!.userId!
+    const mergedUserId = schema.fields?.userId !== undefined ? { ...baseUserId, ...schema.fields.userId } : baseUserId
     return {
         ...(schema.modelName !== undefined ? { modelName: schema.modelName } : {}),
         fields: {
             ...base.fields,
             ...schema.fields,
-            ...(mergedUserId !== undefined ? { userId: mergedUserId } : {}),
+            userId: mergedUserId,
         },
     }
 }

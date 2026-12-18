@@ -8,11 +8,13 @@ function isCompatiblePath(target: unknown, path: readonly string[], index = 0): 
         return target === null || target === undefined || (target instanceof Date && Number.isFinite(target.getTime()))
     }
     const key = path[index]!
-    if (key === '*') return Array.isArray(target) && target.every((item) => isCompatiblePath(item, path, index + 1))
-    if (!objectValue(target)) return false
-    if (Array.isArray(target) && !/^(?:0|[1-9]\d*)$/u.test(key)) return false
-    if (!Object.hasOwn(target, key) || target[key] === undefined) return true
-    return isCompatiblePath(target[key], path, index + 1)
+    return key === '*'
+        ? Array.isArray(target) && target.every((item) => isCompatiblePath(item, path, index + 1))
+        : objectValue(target) &&
+              (!Array.isArray(target) || /^(?:0|[1-9]\d*)$/u.test(key)) &&
+              (!Object.hasOwn(target, key) ||
+                  target[key] === undefined ||
+                  isCompatiblePath(target[key], path, index + 1))
 }
 
 function dateMetadata(value: unknown): string {
@@ -38,36 +40,41 @@ function dateMetadata(value: unknown): string {
         if (keys.length !== (Array.isArray(current) ? current.length + 1 : Object.keys(current).length))
             throw new Error('Unsupported feedback output properties')
         ancestors.add(current)
-        const entries: { key: string; paths: string[][] }[] = []
-        for (const [key, child] of Object.entries(current)) {
-            if (
-                Array.isArray(current) &&
-                (!/^(?:0|[1-9]\d*)$/u.test(key) || Number(key) >= current.length || child === undefined)
-            )
-                throw new Error('Unsupported feedback array output')
-            const childPaths = collect(child, depth + 1)
-            if (childPaths.length && (unsafePathKeys.has(key) || (!Array.isArray(current) && key === '*')))
-                throw new Error('Unsupported feedback date output')
-            entries.push({ key, paths: childPaths })
-        }
-        ancestors.delete(current)
-        if (!Array.isArray(current)) return entries.flatMap(({ key, paths }) => paths.map((path) => [key, ...path]))
-        const checked = new Set<string>()
-        const merged = new Map<string, string[]>()
-        for (const { paths } of entries) {
-            for (const path of paths) {
-                const identity = JSON.stringify(path)
-                if (checked.has(identity)) continue
-                checked.add(identity)
-                if (current.every((item: unknown) => isCompatiblePath(item, path))) merged.set(identity, path)
+        try {
+            if (!Array.isArray(current)) {
+                const paths: string[][] = []
+                for (const [key, child] of Object.entries(current)) {
+                    const childPaths = collect(child, depth + 1)
+                    if (childPaths.length && (unsafePathKeys.has(key) || key === '*'))
+                        throw new Error('Unsupported feedback date output')
+                    for (const path of childPaths) paths.push([key, ...path])
+                }
+                return paths
             }
+            const entries: { key: string; paths: string[][] }[] = []
+            for (let index = 0; index < current.length; index++) {
+                if (current[index] === undefined) throw new Error('Unsupported feedback array output')
+                entries.push({ key: String(index), paths: collect(current[index], depth + 1) })
+            }
+            const checked = new Set<string>()
+            const merged = new Map<string, string[]>()
+            for (const { paths } of entries) {
+                for (const path of paths) {
+                    const identity = JSON.stringify(path)
+                    if (checked.has(identity)) continue
+                    checked.add(identity)
+                    if (current.every((item: unknown) => isCompatiblePath(item, path))) merged.set(identity, path)
+                }
+            }
+            return [
+                ...[...merged.values()].map((path) => ['*', ...path]),
+                ...entries.flatMap(({ key, paths }) =>
+                    paths.filter((path) => !merged.has(JSON.stringify(path))).map((path) => [key, ...path]),
+                ),
+            ]
+        } finally {
+            ancestors.delete(current)
         }
-        return [
-            ...[...merged.values()].map((path) => ['*', ...path]),
-            ...entries.flatMap(({ key, paths }) =>
-                paths.filter((path) => !merged.has(JSON.stringify(path))).map((path) => [key, ...path]),
-            ),
-        ]
     }
     const paths = collect(value, 0)
     if (paths.length > datePathLimit) throw new Error('Feedback date path limit')
@@ -81,9 +88,10 @@ function dateMetadata(value: unknown): string {
     if (encoded.length > dateHeaderLimit) throw new Error('Feedback date metadata limit')
     return encoded
 }
-function omitMutationRecord(value: unknown): Record<string, unknown> | null {
-    if (!objectValue(value) || !Object.hasOwn(value, 'record') || !Object.hasOwn(value, 'output')) return null
-    return { ...value, record: null, output: 'failed' }
+function omitMutationRecord(value: unknown): Record<string, unknown> | undefined {
+    return objectValue(value) && Object.hasOwn(value, 'record') && Object.hasOwn(value, 'output')
+        ? { ...value, record: null, output: 'failed' }
+        : undefined
 }
 /** Explicit response headers preserve the ordinary JSON body and native direct-API values. */
 export function feedbackResponse<T extends object>(context: ResponseHeaders, result: T): T {

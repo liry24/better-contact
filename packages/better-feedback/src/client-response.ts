@@ -61,36 +61,26 @@ export function parseFeedbackResponse(text: string, header: string | null): unkn
         throw invalid()
     const value: unknown = JSON.parse(text)
     const seen = new Set<string>()
-    const targets: { parent: Record<string, unknown>; key: string; date: Date }[] = []
-    function visit(
-        current: unknown,
-        path: readonly string[],
-        index: number,
-        resolved: string[],
-        parent?: Record<string, unknown>,
-        nullable = false,
-    ) {
+    const targets: { parent: object; key: string; date: Date }[] = []
+    function visit(current: unknown, path: readonly string[], index: number, resolved: string[], parent?: object) {
         if (index < path.length) {
             const key = path[index]!
             if (key === '*') {
-                if (!objectValue(current) || !Array.isArray(current)) throw invalid()
+                if (!Array.isArray(current)) throw invalid()
                 for (let i = 0; i < current.length; i++)
-                    visit(current[i], path, index + 1, [...resolved, String(i)], current, true)
+                    visit(current[i], path, index + 1, [...resolved, String(i)], current)
                 return
             }
             if (!objectValue(current)) throw invalid()
             if (Array.isArray(current) && !/^(?:0|[1-9]\d*)$/u.test(key)) throw invalid()
-            if (!Object.hasOwn(current, key)) {
-                if (nullable) return
-                throw invalid()
-            }
-            visit(current[key], path, index + 1, [...resolved, key], current, nullable)
+            if (!Object.hasOwn(current, key)) return
+            visit(current[key], path, index + 1, [...resolved, key], current)
             return
         }
         const identity = JSON.stringify(resolved)
         if (seen.has(identity)) throw invalid()
         seen.add(identity)
-        if (nullable && current === null) return
+        if (current === null) return
         if (typeof current !== 'string') throw invalid()
         const date = new Date(current)
         if (!Number.isFinite(date.getTime()) || date.toISOString() !== current) throw invalid()
@@ -103,12 +93,6 @@ export function parseFeedbackResponse(text: string, header: string | null): unkn
         if (targets.length === count) throw invalid()
     }
     // Validate every path before assigning, and never traverse an inherited/prototype property.
-    for (const target of targets)
-        Object.defineProperty(target.parent, target.key, {
-            value: target.date,
-            enumerable: true,
-            configurable: true,
-            writable: true,
-        })
+    for (const target of targets) Object.defineProperty(target.parent, target.key, { value: target.date })
     return value
 }
