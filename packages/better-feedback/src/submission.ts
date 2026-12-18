@@ -20,7 +20,7 @@ export function validateIdempotencyKey(key: unknown): string {
 
 export async function resolveAnonymousScope(
     definition: FeedbackModel,
-    actor: { session: FeedbackSession; headers: Headers },
+    actor: { session: FeedbackSession; headers?: Headers | undefined },
     model: string,
 ): Promise<string | null> {
     if (actor.session || !definition.idempotency || !definition.idempotency.anonymousScope) return null

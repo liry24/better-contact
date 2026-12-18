@@ -22,6 +22,7 @@ jobs:
             - run: vp run typecheck
             - run: vp run unused
             - run: vp run workspace:check
+            - run: vp run oracles:ownership
     build:
         runs-on: ubuntu-latest
         timeout-minutes: 15
@@ -112,9 +113,18 @@ jobs:
                   [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
                   echo "FEEDBACK_TARBALL=${files[0]}" >> "$GITHUB_ENV"
             - run: node test/runtime/packed.mjs
+    oracles:
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions: { contents: read }
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with: { persist-credentials: false }
+            - uses: ./.github/actions/setup
+            - run: vp run test:oracles
     ci-ok:
         if: always()
-        needs: [quality, build, integration, consumer, runtime]
+        needs: [quality, build, integration, consumer, runtime, oracles]
         runs-on: ubuntu-latest
         permissions: {}
         steps:

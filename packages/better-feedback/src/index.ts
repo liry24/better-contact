@@ -378,7 +378,7 @@ function endpointSet<M extends FeedbackModels, P extends string, B extends boole
                 ),
             },
             async (ctx) => {
-                const actor = { session: null, headers: new Headers() }
+                const actor = { session: null }
                 if (ctx.body.operation === 'create') {
                     return (await service.create(
                         ctx.context.adapter,
