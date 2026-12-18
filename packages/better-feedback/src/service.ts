@@ -36,16 +36,16 @@ import type {
     StoredRecord,
 } from './types'
 
-type Actor = { session: FeedbackSession; headers: Headers }
+type Actor = { session: FeedbackSession; headers?: Headers | undefined }
 type Target = { model: string; id: string; revision?: number | undefined }
-type NamedHook = readonly [string, FeedbackHook | undefined]
 type AfterNamedHook = readonly [FeedbackAfterHook, FeedbackHook | undefined]
 type FeedbackLogger = { error: (message: string, ...args: unknown[]) => void }
+type RawEvent<T extends { headers: Headers }> = Omit<T, 'headers'> & { headers?: Headers | undefined }
 
-function isolated<T extends { headers: Headers }>(event: T): T {
-    const copy: T = structuredClone({ ...event, headers: null })
-    copy.headers = new Headers(event.headers)
-    return copy
+function isolated<T extends { headers?: Headers | undefined }>(event: T): Omit<T, 'headers'> & { headers: Headers } {
+    const { headers, ...rest } = event
+    const copy = structuredClone(rest)
+    return { ...copy, headers: new Headers(headers) }
 }
 
 function context<O extends FeedbackOperation>(
@@ -55,7 +55,7 @@ function context<O extends FeedbackOperation>(
     record: StoredRecord | null,
     changes: Record<string, unknown> = {},
     targetState: string | null = null,
-): FeedbackAccessContext & { operation: O } {
+): RawEvent<FeedbackAccessContext & { operation: O }> {
     return { ...actor, model: name, operation, record, changes, targetState }
 }
 
@@ -70,30 +70,34 @@ async function validateModel(definition: FeedbackModel, candidate: Record<string
     if (outcome.issues) fail('VALIDATION', outcome.issues[0]?.message || 'Feedback model validation failed')
 }
 
+async function evaluatePolicy(
+    policy: ((event: FeedbackAccessContext) => unknown) | undefined,
+    event: RawEvent<FeedbackAccessContext>,
+): Promise<unknown> {
+    if (!policy) return undefined
+    try {
+        return await policy(isolated(event))
+    } catch (error) {
+        if (error instanceof APIError) throw error
+        return undefined
+    }
+}
+
 async function authorize(
     definition: FeedbackModel,
-    event: FeedbackAccessContext & { operation: Exclude<FeedbackOperation, 'list'> },
+    event: RawEvent<FeedbackAccessContext & { operation: Exclude<FeedbackOperation, 'list'> }>,
     managed = false,
 ) {
     if (managed) return
-    const policy = definition.access?.[event.operation]
-    let allowed: unknown = false
-    if (policy) {
-        try {
-            allowed = await policy(isolated(event))
-        } catch (error) {
-            if (error instanceof APIError) throw error
-            allowed = false
-        }
-    }
+    const allowed = await evaluatePolicy(definition.access?.[event.operation], event)
     if (allowed !== true) {
         if (event.record) fail('NOT_FOUND', 'Feedback record unavailable', 'NOT_FOUND')
         fail('ACCESS_DENIED', 'Feedback operation denied', 'FORBIDDEN')
     }
 }
 
-async function before(hooks: NamedHook[], event: FeedbackHookContext) {
-    for (const [, hook] of hooks) {
+async function before(hooks: readonly (FeedbackHook | undefined)[], event: RawEvent<FeedbackHookContext>) {
+    for (const hook of hooks) {
         if (!hook) continue
         try {
             const outcome: unknown = await hook(isolated(event))
@@ -194,11 +198,8 @@ function scope(definition: FeedbackModel, value: unknown): Where[] {
         }
         const scalar = term.value
         if (
-            (typeof scalar !== 'string' &&
-                typeof scalar !== 'number' &&
-                typeof scalar !== 'boolean' &&
-                !(scalar instanceof Date) &&
-                scalar !== null) ||
+            scalar === undefined ||
+            (typeof scalar === 'object' && !(scalar instanceof Date) && scalar !== null) ||
             !storageValue({ ...field, required: false }, scalar)
         )
             fail('SCOPE', 'Invalid list scope value', 'FORBIDDEN')
@@ -238,7 +239,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
     }
     async function after(
         hooks: readonly AfterNamedHook[],
-        event: FeedbackHookContext,
+        event: RawEvent<FeedbackHookContext>,
         logger?: FeedbackLogger,
     ): Promise<FeedbackHookResult> {
         let ran = 0
@@ -318,12 +319,6 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
             const anonymousIdempotencyScope = !actor.session
                 ? await resolveAnonymousScope(definition, actor, body.model)
                 : null
-            const validIdempotencyScope =
-                typeof anonymousIdempotencyScope === 'string' &&
-                anonymousIdempotencyScope.length > 0 &&
-                anonymousIdempotencyScope.length <= 512
-                    ? anonymousIdempotencyScope
-                    : null
             let validRateScope: string | null = null
             if (!actor.session) {
                 const rateResolver = definition.rateLimitScope ?? idempotencyScopeResolver ?? options.rateLimitScope
@@ -334,29 +329,22 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
                           ? anonymousIdempotencyScope
                           : await rateResolver({ model: body.model, headers: new Headers(actor.headers) })
                 validRateScope =
-                    typeof rateScopeValue === 'string' && rateScopeValue.length > 0 && rateScopeValue.length <= 512
-                        ? rateScopeValue
-                        : null
+                    typeof rateScopeValue === 'string' && rateScopeValue.length <= 512 ? rateScopeValue : null
             }
             checkRateLimit(
                 `${body.model}:${actor.session ? `user:${actor.session.user.id}` : validRateScope ? `anonymous:${validRateScope}` : 'anonymous'}`,
                 now,
             )
-            token = key ? await submissionToken(actor, body.model, key, validIdempotencyScope) : null
+            token = key ? await submissionToken(actor, body.model, key, anonymousIdempotencyScope) : null
         }
         const existing = token ? await lookupSubmission(adapter, body.model, token) : null
         const defaults = { keys: [] as string[], replay: !!existing, deferredValidationKeys: [] as string[] }
         const data = await prepare(definition.fields, body.data, 'create', managed, maxBytes, defaults)
+        const rawInput = object(body.data) ? body.data : {}
         // Only normalized, explicitly submitted values identify content. Generated defaults,
         // resolved values and adapter encodings never enter this versioned fingerprint.
         const submitted = Object.fromEntries(
-            Object.entries(data).filter(
-                ([key]) =>
-                    object(body.data) &&
-                    Object.hasOwn(body.data, key) &&
-                    body.data[key] !== undefined &&
-                    !defaults.keys.includes(key),
-            ),
+            Object.entries(data).filter(([key]) => rawInput[key] !== undefined && !defaults.keys.includes(key)),
         )
         const fingerprint = token
             ? 'v1:' +
@@ -366,9 +354,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
                   ...(managed && body.state !== undefined ? [state] : []),
               ]))
             : null
-        const matchesExisting =
-            existing !== null && existing.submissionToken === token && existing.submissionFingerprint === fingerprint
-        if (existing && !matchesExisting && defaults.deferredValidationKeys.length > 0) {
+        if (existing && existing.submissionFingerprint !== fingerprint) {
             await validateOmittedFields(definition.fields, defaults.deferredValidationKeys)
         }
         const event = context(actor, body.model, 'create', null, existing ? submitted : data, state)
@@ -382,7 +368,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
                 const replayPolicy = definition.idempotency && definition.idempotency.replay
                 if (replayPolicy) {
                     try {
-                        permitted = await replayPolicy(isolated({ ...event, record, changes: submitted }))
+                        permitted = await replayPolicy(isolated({ ...event, record }))
                     } catch (error) {
                         if (error instanceof APIError) replayError = error
                         else permitted = false
@@ -406,11 +392,11 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
         if (!managed) await options.guard?.(isolated(event))
         for (const [key, field] of Object.entries(definition.fields)) {
             if (!field.resolve) continue
-            if (managed && object(body.data) && Object.hasOwn(body.data, key) && body.data[key] !== undefined) continue
+            if (managed && rawInput[key] !== undefined) continue
             let resolved: unknown = await field.resolve(
                 isolated({
                     model: body.model,
-                    operation: 'create',
+                    operation: 'create' as const,
                     session: actor.session,
                     headers: actor.headers,
                     changes: data,
@@ -425,13 +411,10 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
         checkSize(data, maxBytes)
         await validateModel(definition, data)
         const entering = definition.states[state]!.hooks
-        await before(
-            [
-                ['create.before', definition.hooks?.create?.before],
-                ['beforeEnter', entering?.beforeEnter],
-            ],
-            { ...event, changes: data, previous: null },
-        )
+        await before([definition.hooks?.create?.before, entering?.beforeEnter], {
+            ...event,
+            previous: null,
+        })
         let record: StoredRecord
         try {
             record = await adapter.create<StoredRecord>({
@@ -465,7 +448,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
                 ['create.after', definition.hooks?.create?.after],
                 ['afterEnter', entering?.afterEnter],
             ],
-            { ...event, changes: data, record, previous: null },
+            { ...event, record, previous: null },
             logger,
         )
         return {
@@ -479,7 +462,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
         const record = await find(adapter, body)
         const event = { ...context(actor, body.model, 'read', record), previous: null }
         await authorize(definition, event)
-        await before([['read.before', definition.hooks?.read?.before]], event)
+        await before([definition.hooks?.read?.before], event)
         const output = await present(definition.fields, record)
         const hooks = await after([['read.after', definition.hooks?.read?.after]], event, logger)
         return { model: body.model, record: output, hooks }
@@ -492,20 +475,11 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
         logger?: FeedbackLogger,
     ) {
         const definition = model(body.model)
-        const policy = definition.access?.list
         const event = { ...context(actor, body.model, 'list', null), previous: null }
-        let allowed: unknown = false
-        if (policy) {
-            try {
-                allowed = await policy(isolated(event))
-            } catch (error) {
-                if (error instanceof APIError) throw error
-                allowed = false
-            }
-        }
+        const allowed = await evaluatePolicy(definition.access?.list, event)
         if (allowed === false || allowed === undefined) fail('ACCESS_DENIED', 'Feedback operation denied', 'FORBIDDEN')
         const where = scope(definition, allowed)
-        await before([['list.before', definition.hooks?.list?.before]], event)
+        await before([definition.hooks?.list?.before], event)
         const page = await listRecords(adapter, definition, body.model, body, where, maxPage, serial)
         const hooks = await after([['list.after', definition.hooks?.list?.after]], event, logger)
         return { ...page, hooks }
@@ -525,7 +499,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
             operation === 'update' ? await prepare(definition.fields, body.data, 'update', managed, maxBytes) : {}
         const record = await find(adapter, body)
         if (operation === 'transition' && record.state !== body.state)
-            changes = await prepare(definition.fields, {}, 'update', true, maxBytes)
+            changes = await prepare(definition.fields, {}, 'update', managed, maxBytes)
         const event = context(actor, body.model, operation, record, changes, body.state ?? null)
         await authorize(definition, event, managed)
         const where = revision(body, record)
@@ -536,7 +510,7 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
         if (operation === 'update') await validateModel(definition, { ...record, ...changes })
         const previous = record
         if (operation === 'delete') {
-            await before([['delete.before', definition.hooks?.delete?.before]], { ...event, previous })
+            await before([definition.hooks?.delete?.before], { ...event, previous })
             const deleted = await adapter.consumeOne<StoredRecord>({ model: tableName(body.model), where })
             if (!deleted) fail('CONFLICT', 'Feedback revision changed; reload before retrying', 'CONFLICT')
             return {
@@ -553,15 +527,11 @@ export function createService<M extends FeedbackModels>(options: FeedbackOptions
             }
         }
         const leaving = definition.states[record.state]?.hooks
-        const entering = body.state ? definition.states[body.state]?.hooks : undefined
-        const beforeHooks: NamedHook[] =
+        const entering = operation === 'transition' ? definition.states[body.state!]!.hooks : undefined
+        const beforeHooks: readonly (FeedbackHook | undefined)[] =
             operation === 'transition'
-                ? [
-                      ['transition.before', definition.hooks?.transition?.before],
-                      ['beforeLeave', leaving?.beforeLeave],
-                      ['beforeEnter', entering?.beforeEnter],
-                  ]
-                : [['update.before', definition.hooks?.update?.before]]
+                ? [definition.hooks?.transition?.before, leaving?.beforeLeave, entering?.beforeEnter]
+                : [definition.hooks?.update?.before]
         await before(beforeHooks, { ...event, previous })
         const saved = await adapter.incrementOne<StoredRecord>({
             model: tableName(body.model),

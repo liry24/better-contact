@@ -15,14 +15,8 @@ function encodeBase64Url(text: string): string {
 
 function decodeBase64Url(encoded: string): string {
     if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) throw new TypeError('Invalid base64url')
-    const padded = encoded
-        .replace(/-/gu, '+')
-        .replace(/_/gu, '/')
-        .padEnd(Math.ceil(encoded.length / 4) * 4, '=')
-    const binary = atob(padded)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return decoder.decode(bytes)
+    const binary = atob(encoded.replace(/-/gu, '+').replace(/_/gu, '/'))
+    return decoder.decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))
 }
 
 export function compareUtf8(a: string, b: string): number {
@@ -30,7 +24,7 @@ export function compareUtf8(a: string, b: string): number {
     for (let i = 0; i < minLen; i++) {
         const ca = a.charCodeAt(i)
         const cb = b.charCodeAt(i)
-        if (ca >= 0xd800 || cb >= 0xd800) {
+        if (ca >= 0xd800) {
             const left = encoder.encode(a)
             const right = encoder.encode(b)
             const len = Math.min(left.length, right.length)
@@ -98,11 +92,10 @@ function orderTies(
         let end = index + 1
         while (end < rows.length && sameKey(queryValue(field, rows[end]![key]), value)) end++
         const group = rows.slice(index, end)
-        if (group.length > 1)
-            group.sort((left, right) => {
-                const cmp = compareId(left.id, right.id, serial)
-                return direction === 'asc' ? cmp : -cmp
-            })
+        group.sort((left, right) => {
+            const cmp = compareId(left.id, right.id, serial)
+            return direction === 'asc' ? cmp : -cmp
+        })
         ordered.push(...group)
         index = end
     }
@@ -172,7 +165,7 @@ export async function listRecords(
                 !parsed.id.length ||
                 parsed.id.length > 128
             )
-                fail('CURSOR', 'Cursor does not match this feedback query')
+                throw new Error('cursor')
             anchor = { value: queryValue(field, parsed.value), id: parsed.id }
         } catch {
             fail('CURSOR', 'Invalid or mismatched feedback cursor')
@@ -247,12 +240,13 @@ export async function listRecords(
     }
     const hasMore = rows.length > limit
     const page = rows.slice(0, limit)
-    const last = page.at(-1)
     return {
         model: name,
         records: await Promise.all(page.map((row) => present(definition.fields, row))),
         hasMore,
-        nextCursor: hasMore && last ? encodeBase64Url(pack({ binding, id: last.id, value: last[sort.field] })) : null,
+        nextCursor: hasMore
+            ? encodeBase64Url(pack({ binding, id: page.at(-1)!.id, value: page.at(-1)![sort.field] }))
+            : null,
         ...(query.count ? { count: await adapter.count({ model, where }) } : {}),
     }
 }

@@ -447,3 +447,18 @@ export function createMemoryDb(options: MemoryAdapterOptions = {}) {
         },
     }
 }
+
+export interface TestLogEntry {
+    readonly message: string
+    readonly meta: unknown
+}
+
+export function createTestLogger() {
+    const entries: TestLogEntry[] = []
+    return {
+        error(message: string, ...args: unknown[]) {
+            entries.push({ message, meta: serializeValue(args[0]) })
+        },
+        entries,
+    }
+}
