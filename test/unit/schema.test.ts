@@ -48,7 +48,7 @@ it('rejects unsafe names, ambiguous defaults, reserved fields and unsupported ma
         },
         { feedback: { ...valid, fields: JSON.parse('{"__proto__":{"type":"string"}}') } },
     ])
-        expect(() => feedback({ models } as any)).toThrow(/Feedback|feedback/u)
+        expect(() => feedback({ models } as never)).toThrow(/Feedback|feedback/u)
 })
 
 it('emits native model schemas with validators, resolve fields and limits intact', () => {

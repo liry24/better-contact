@@ -94,6 +94,7 @@ it.each(['native', 'drizzle'] as const)(
                 database,
                 baseURL: 'http://localhost:3000',
                 secret: 'd1-test-feedback-secret-at-least-thirty-two-characters',
+                advanced: { disableOriginCheck: false, disableCSRFCheck: false },
                 plugins: [plugin],
                 logger: { disabled: true },
             }

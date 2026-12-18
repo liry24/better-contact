@@ -22,7 +22,7 @@
         "test:runtime": "node test/runtime/packed.mjs",
         "workspace:check": "sherif",
         "unused": "knip && knip --production",
-        "bundle:size": "bun run build && bun scripts/measure-bundles.mjs --package-root packages/better-feedback"
+        "bundle:size": "vp run build && bun scripts/measure-bundles.mjs --package-root packages/better-feedback"
     },
     "devDependencies": {
         "@better-auth/core": "1.7.30",

@@ -39,9 +39,9 @@ it('validates updates before record lookup across entry points and authorizes no
         for (const id of [saved.id, 'missing-id']) {
             for (const { data, code } of invalid) {
                 const body = { model: 'feedback' as const, id, revision: 0, data }
-                await expect(app.auth.api.updateFeedback({ body } as any)).rejects.toMatchObject({ body: { code } })
+                await expect(app.auth.api.updateFeedback({ body } as never)).rejects.toMatchObject({ body: { code } })
                 await expect(
-                    app.auth.api.feedbackUpdateFeedback({ body: { id, revision: 0, data } } as any),
+                    app.auth.api.feedbackUpdateFeedback({ body: { id, revision: 0, data } } as never),
                 ).rejects.toMatchObject({ body: { code } })
                 for (const [path, input] of [
                     ['update', body],
@@ -52,7 +52,7 @@ it('validates updates before record lookup across entry points and authorizes no
                     expect(await response.json()).toMatchObject({ code })
                 }
                 expect(
-                    await app.auth.api.bulkFeedback({ body: { items: [{ ...body, operation: 'update' }] } } as any),
+                    await app.auth.api.bulkFeedback({ body: { items: [{ ...body, operation: 'update' }] } } as never),
                 ).toEqual({
                     results: [{ status: 'failed', id, error: { code, message: expect.any(String) } }],
                 })
@@ -62,7 +62,7 @@ it('validates updates before record lookup across entry points and authorizes no
                 await expect(
                     app.auth.api.maintainFeedback({
                         body: { model: 'feedback', id, revision: 0, data, operation: 'update' },
-                    } as any),
+                    } as never),
                 ).rejects.toMatchObject({ body: { code } })
         }
         expect(update).not.toHaveBeenCalled()
