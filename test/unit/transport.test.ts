@@ -248,12 +248,18 @@ it('exports feedbackDateHeader, emits CORS diagnostics on missing headers, and h
         feedbackResponse({ responseHeaders: new Headers(), setHeader: () => {} }, { records: [Array(2)] }),
     ).toThrow(expect.objectContaining({ statusCode: 500, body: expect.objectContaining({ code: 'FEEDBACK_OUTPUT' }) }))
 
-    // Root baseURL with trailing slash (`prefix === ''`) and custom basePath with trailing slash.
+    // Root baseURL with trailing slash (`prefix === ''`) and custom basePath with trailing slash(es).
     expect(isFeedbackRequest('http://localhost:3000/feedback/create', 'http://localhost:3000/')).toBe(true)
+    expect(isFeedbackRequest('http://localhost:3000/feedback/create//', 'http://localhost:3000///')).toBe(true)
+    expect(
+        isFeedbackRequest('http://localhost:3000/api/auth/feedback/list///', 'http://localhost:3000/api/auth///'),
+    ).toBe(true)
     expect(isFeedbackRequest('/custom/auth/feedback/feedback/list/', '/custom/auth/')).toBe(true)
+    expect(isFeedbackRequest('/custom/auth/feedback/feedback/list///', '/custom/auth//')).toBe(true)
     expect(isFeedbackRequest('/auth/feedback/create', undefined)).toBe(true)
     expect(isFeedbackRequest('/custom/feedback/list', '')).toBe(true)
     expect(isFeedbackRequest('/api/auth/feedback/feedback/create/', undefined)).toBe(true)
+    expect(isFeedbackRequest('/api/auth/feedback/feedback/create//', undefined)).toBe(true)
 
     // SSR with relative baseURL matches relative requests and rejects external or mismatched origins.
     expect(isFeedbackRequest('/auth/feedback/feedback/list', '/auth')).toBe(true)

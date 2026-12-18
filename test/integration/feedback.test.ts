@@ -1876,3 +1876,53 @@ it('returns 500 FEEDBACK_OUTPUT when present() output validation fails and enfor
     )
     expect(evilPost.status).toBe(403)
 })
+
+it('accepts narrowed transform.input types without validator.input and requires fields with defaultValue: undefined', async () => {
+    const app = await setup({
+        models: {
+            metric: {
+                idempotency: false,
+                states: { open: { default: true } },
+                fields: {
+                    code: {
+                        type: 'string',
+                        transform: {
+                            input: (value: number) => String(value),
+                            output: (value: string) => Number(value),
+                        },
+                    },
+                    requiredWithUndefDefault: {
+                        type: 'string',
+                        defaultValue: undefined,
+                    },
+                },
+                access: {
+                    create: allow,
+                    read: allow,
+                    update: allow,
+                },
+            },
+        },
+    })
+    cleanups.push(app.close)
+
+    const created = await app.auth.api.createFeedback({
+        body: { model: 'metric', data: { code: 404, requiredWithUndefDefault: 'ok' } },
+    })
+    expect(created.record?.code).toBe(404)
+    const rawRow = app.database.prepare('SELECT code FROM feedback_metric WHERE id = ?').get(created.id) as {
+        code: string
+    }
+    expect(rawRow.code).toBe('404')
+
+    const updated = await app.auth.api.updateFeedback({
+        body: { model: 'metric', id: created.id, revision: 0, data: { code: 500 } },
+    })
+    expect(updated.record?.code).toBe(500)
+
+    await expect(
+        app.auth.api.createFeedback({
+            body: { model: 'metric', data: { code: 1 } } as never,
+        }),
+    ).rejects.toMatchObject({ body: { code: 'FEEDBACK_FIELDS' } })
+})

@@ -14,7 +14,7 @@ type NativeValue<T extends DBFieldAttribute['type']> = T extends 'json'
     : InferDBValueType<T>
 // Native adapters can decode the transform's result after invoking it. JSON decoding is
 // explicit in this plugin; date/boolean normalization still depends on adapter capabilities.
-type DecodedOutput<F extends DBFieldAttribute, R> = F extends { references: { field: 'id' } }
+type DecodedOutput<F extends FeedbackFieldBase, R> = F extends { references: { field: 'id' } }
     ? R extends null | undefined
         ? R
         : string
@@ -31,7 +31,7 @@ type DecodedOutput<F extends DBFieldAttribute, R> = F extends { references: { fi
               ? R | boolean
               : R
           : R
-type AdapterOutput<F extends DBFieldAttribute> = DecodedOutput<
+type AdapterOutput<F extends FeedbackFieldBase> = DecodedOutput<
     F,
     F extends { transform: { output: (...args: never[]) => infer R } } ? Awaited<R> : NativeValue<F['type']>
 >
@@ -78,7 +78,20 @@ export type FeedbackResolveContext<K extends string = string, D extends Feedback
     changes: D extends FeedbackDefinition ? FeedbackChanges<D['fields']> : Readonly<Record<string, unknown>>
     targetState: D extends FeedbackDefinition ? keyof D['states'] & string : string
 }
-export type FeedbackField = DBFieldAttribute & {
+type BivariantTransformFn = {
+    bivarianceHack(this: void, value: unknown): unknown
+}['bivarianceHack']
+
+export type FeedbackFieldTransform = {
+    input?: BivariantTransformFn | undefined
+    output?: BivariantTransformFn | undefined
+}
+
+type FeedbackFieldBase = Omit<DBFieldAttribute, 'transform'> & {
+    transform?: FeedbackFieldTransform | undefined
+}
+
+export type FeedbackField = FeedbackFieldBase & {
     validate?: StandardSchemaV1 | undefined
     resolve?: ((context: FeedbackResolveContext) => DBPrimitive | Promise<DBPrimitive>) | undefined
 }
@@ -210,11 +223,16 @@ type ValidatedOutput<F extends FeedbackField, S extends StandardSchemaV1> = F['t
     ? | Exclude<StandardSchemaV1.InferOutput<S>, string>
       | (Extract<StandardSchemaV1.InferOutput<S>, string> extends never ? never : Date)
     : StandardSchemaV1.InferOutput<S>
+type TransformInputValue<F extends FeedbackFieldBase> = F extends {
+    transform: { input: (value: infer I) => unknown }
+}
+    ? Exclude<I, null | undefined>
+    : NativeValue<F['type']>
 type PreparedValue<F extends FeedbackField> = F extends { validate: infer S extends StandardSchemaV1 }
     ? ValidatedOutput<F, S>
     : F extends { validator: { input: infer S extends StandardSchemaV1 } }
       ? ValidatedOutput<F, S>
-      : NativeValue<F['type']>
+      : TransformInputValue<F>
 /** Validated native values before adapter input transforms. Partial on updates and receipt replays. */
 export type FeedbackChanges<F extends FeedbackFields> = Readonly<
     Partial<{
@@ -546,7 +564,7 @@ type InputValue<F extends FeedbackField> = F extends { validate: infer S extends
     ? StandardSchemaV1.InferInput<S>
     : F extends { validator: { input: infer S extends StandardSchemaV1 } }
       ? StandardSchemaV1.InferInput<S>
-      : NativeValue<F['type']>
+      : TransformInputValue<F>
 type OutputValue<F extends FeedbackField> = F extends { validator: { output: infer S extends StandardSchemaV1 } }
     ? StandardSchemaV1.InferOutput<S>
     : F extends { validate: infer S extends StandardSchemaV1 }
@@ -558,14 +576,19 @@ type OutputValue<F extends FeedbackField> = F extends { validator: { output: inf
             ? AdapterOutput<F>
             : ValidatedOutput<F, S>
         : AdapterOutput<F>
-type OptionalInput<F extends FeedbackField> = F extends
-    | { required: false }
-    | { defaultValue: unknown }
-    | { resolve: unknown }
-    ? true
-    : undefined extends InputValue<F>
-      ? true
-      : false
+type HasDefault<F> = F extends { defaultValue: infer D }
+    ? [Exclude<D, undefined>] extends [never]
+        ? false
+        : true
+    : false
+type OptionalInput<F extends FeedbackField> =
+    HasDefault<F> extends true
+        ? true
+        : F extends { required: false } | { resolve: (...args: never[]) => unknown }
+          ? true
+          : undefined extends InputValue<F>
+            ? true
+            : false
 export type FeedbackInput<F extends FeedbackFields> = {
     [K in keyof F as F[K] extends { input: false } ? never : OptionalInput<F[K]> extends true ? never : K]: InputValue<
         F[K]

@@ -38,6 +38,7 @@ export type {
     FeedbackDeleteResult,
     FeedbackField,
     FeedbackFields,
+    FeedbackFieldTransform,
     FeedbackHookResult,
     FeedbackHookStatus,
     FeedbackInput,

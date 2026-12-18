@@ -937,3 +937,77 @@ ticketWorkflow({
         open: ['nonexistent'],
     },
 })
+
+// Narrowed transform.input inference, optional transform fields, and explicit defaultValue: undefined handling.
+const transformInferenceAuth = betterAuth({
+    plugins: [
+        feedback({
+            models: {
+                metric: {
+                    idempotency: false,
+                    states: { open: { default: true } },
+                    fields: {
+                        narrowInputOnly: {
+                            type: 'string',
+                            transform: {
+                                input: (value: number) => String(value),
+                            },
+                        },
+                        optionalTransformed: {
+                            type: 'string',
+                            required: false,
+                            transform: {
+                                input: (value: { code: number }) => String(value.code),
+                                output: (value: string) => Number(value),
+                            },
+                        },
+                        undefinedDefault: {
+                            type: 'string',
+                            defaultValue: undefined,
+                        },
+                        definedDefault: {
+                            type: 'string',
+                            defaultValue: 'preset',
+                        },
+                    },
+                    hooks: {
+                        create: {
+                            before: ({ changes }) => {
+                                assertType<Equal<typeof changes.narrowInputOnly, number>>()
+                                assertType<Equal<typeof changes.definedDefault, string>>()
+                            },
+                        },
+                    },
+                },
+            },
+        }),
+    ],
+})
+const transformInferenceClient = createAuthClient({ plugins: [feedbackClient<typeof transformInferenceAuth>()] })
+async function checkTransformInference() {
+    const res = await transformInferenceClient.feedback.metric.create({
+        data: {
+            narrowInputOnly: 42,
+            optionalTransformed: { code: 7 },
+            undefinedDefault: 'required',
+        },
+    })
+    if (res.data && !res.data.replayed && res.data.record) {
+        assertType<Equal<typeof res.data.record.narrowInputOnly, string>>()
+        assertType<Equal<typeof res.data.record.optionalTransformed, number | null | undefined>>()
+    }
+    await transformInferenceClient.feedback.metric.create({
+        data: {
+            // @ts-expect-error narrowed transform.input rejects string where number is expected
+            narrowInputOnly: 'wrong',
+            undefinedDefault: 'ok',
+        },
+    })
+    await transformInferenceClient.feedback.metric.create({
+        // @ts-expect-error defaultValue: undefined does not make a required field optional
+        data: {
+            narrowInputOnly: 1,
+        },
+    })
+}
+void checkTransformInference
