@@ -1,10 +1,14 @@
 import { createAuthClient } from 'better-auth/client'
-import { expect, it } from 'vite-plus/test'
+import { afterEach, expect, it, vi } from 'vite-plus/test'
 
 import { feedbackClient } from '../../packages/better-feedback/src/client'
 import { feedbackQueryClient } from '../../packages/better-feedback/src/client-query'
 import { feedbackPolicy, defineStates, userReference } from '../../packages/better-feedback/src/index'
 import { setup } from '../utils'
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+})
 
 const waitFor = async (predicate: () => boolean, timeoutMs = 2000) => {
     const start = Date.now()
@@ -360,6 +364,120 @@ it('supports auth: optional and auth: required list queries, pagination, atomLis
 
         switchQuery.dispose()
         unsubSwitch()
+
+        // 5. Unmounted delayed refetch / setQuery in a browser-like environment sends 1 request without self-abort.
+        vi.stubGlobal('window', {})
+        let unmountedFetches = 0
+        const delayedClient = createAuthClient({
+            baseURL: 'http://localhost:3000',
+            plugins: [feedbackClient<typeof app.auth>(), feedbackQueryClient<typeof app.auth>()],
+            fetchOptions: {
+                customFetchImpl: async (input, init) => {
+                    const req = new Request(input, init)
+                    if (new URL(req.url).pathname.endsWith('/feedback/list')) {
+                        unmountedFetches++
+                        await new Promise((resolve) => setTimeout(resolve, 15))
+                    }
+                    return app.auth.handler(req)
+                },
+            },
+        })
+        const unmountedView = delayedClient.feedbackQuery.createListQuery('board', { limit: 2 }, { auth: 'optional' })
+        // Accessing .get() while unmounted must not start a background mount fetch.
+        expect(unmountedView.list.get().data).toBeNull()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(unmountedFetches).toBe(0)
+
+        await unmountedView.refetch()
+        expect(unmountedFetches).toBe(1)
+        expect(unmountedView.list.get().data?.records).toHaveLength(2)
+        expect(unmountedView.list.get().isPending).toBe(false)
+        expect(unmountedView.list.get().isRefetching).toBe(false)
+
+        await unmountedView.setQuery({ filters: { category: 'idea' }, limit: 10 })
+        expect(unmountedFetches).toBe(2)
+        expect(unmountedView.list.get().data?.records.map((r) => r.category)).toEqual(['idea', 'idea'])
+        expect(unmountedView.list.get().isPending).toBe(false)
+        unmountedView.dispose()
+
+        // 6. Unmounted session transitions (logout, user switch, same-user new sessionId, $sessionSignal) clear stale data immediately.
+        const unmountedSessionClient = createAuthClient({
+            baseURL: 'http://localhost:3000',
+            plugins: [feedbackClient<typeof app.auth>(), feedbackQueryClient<typeof app.auth>()],
+            fetchOptions: {
+                customFetchImpl: async (input, init) => {
+                    const req = new Request(input, init)
+                    for (const [k, v] of currentHeaders.entries()) {
+                        req.headers.set(k, v)
+                    }
+                    return app.auth.handler(req)
+                },
+            },
+        })
+        currentHeaders = userA.headers
+        const setSess = (userId: string | null, sessionId: string | null) => {
+            unmountedSessionClient.$store.atoms.session?.set({
+                data: userId
+                    ? {
+                          user: {
+                              id: userId,
+                              email: `${userId}@example.com`,
+                              name: userId,
+                              emailVerified: true,
+                              createdAt: new Date(),
+                              updatedAt: new Date(),
+                          },
+                          session: {
+                              id: sessionId ?? 's-default',
+                              userId,
+                              token: `tok-${sessionId ?? 'default'}`,
+                              expiresAt: new Date(Date.now() + 60_000),
+                              createdAt: new Date(),
+                              updatedAt: new Date(),
+                          },
+                      }
+                    : null,
+                error: null,
+                isPending: false,
+                isRefetching: false,
+                refetch: async () => {},
+            })
+        }
+        setSess(userA.id, 'sa-1')
+        const sessionView = unmountedSessionClient.feedbackQuery.createListQuery(
+            'inbox',
+            { limit: 2 },
+            { auth: 'required' },
+        )
+        await sessionView.refetch()
+        expect(sessionView.list.get().data?.records).toHaveLength(2)
+        await sessionView.nextPage()
+        expect(sessionView.hasPrev).toBe(true)
+
+        // Same userId, new session.id clears cached records and pagination immediately even while unmounted.
+        setSess(userA.id, 'sa-2')
+        expect(sessionView.list.get().data).toBeNull()
+        expect(sessionView.hasPrev).toBe(false)
+        await sessionView.refetch()
+        expect(sessionView.list.get().data?.records).toHaveLength(2)
+
+        // $sessionSignal while unmounted resets cached records immediately.
+        unmountedSessionClient.$store.notify('$sessionSignal')
+        expect(sessionView.list.get().data).toBeNull()
+        await sessionView.refetch()
+        expect(sessionView.list.get().data?.records).toHaveLength(2)
+
+        // Switching userId or signing out while unmounted clears data immediately.
+        currentHeaders = userB.headers
+        setSess(userB.id, 'sb-1')
+        expect(sessionView.list.get().data).toBeNull()
+        await sessionView.refetch()
+        expect(sessionView.list.get().data?.records.map((r) => r.body)).toEqual(['user-b-0'])
+
+        setSess(null, null)
+        expect(sessionView.list.get().data).toBeNull()
+        expect(sessionView.list.get().isPending).toBe(false)
+        sessionView.dispose()
     } finally {
         app.close()
     }

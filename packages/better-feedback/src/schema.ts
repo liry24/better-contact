@@ -6,6 +6,7 @@ import type { BetterAuthPlugin } from 'better-auth'
 import { APIError } from 'better-auth/api'
 
 import type {
+    FeedbackField,
     FeedbackFields,
     FeedbackModel,
     FeedbackModelDefaults,
@@ -46,38 +47,62 @@ const reserved = new Set(
 export const tableName = (model: string) => `feedback_${model}`
 export const scalarTypes = new Set(['string', 'number', 'date', 'boolean'])
 export const filterOperators = new Set(['eq', 'ne', 'in', 'lt', 'lte', 'gt', 'gte'])
-export function recordFields(fields: FeedbackFields): Record<string, DBFieldAttribute> {
+export function recordFields(fields: FeedbackFields): Record<string, FeedbackField> {
     return { id: { type: 'string' }, ...baseFields, ...fields }
 }
 const normalized = (name: string) => name.replace(/([a-z0-9])([A-Z])/gu, '$1_$2').toLowerCase()
-function applicationFields(fields: FeedbackFields): FeedbackFields {
-    return Object.fromEntries(
-        Object.entries(fields).map(([name, field]) => {
-            if (!['json', 'string[]', 'number[]'].includes(String(field.type))) return [name, field]
-            // Native adapter decoding otherwise revives ISO-looking JSON/array strings as Dates.
-            // Decode at the supported field-transform boundary, preserving the user's transform exactly once.
-            const transform = field.transform
-            return [
-                name,
-                {
-                    ...field,
-                    transform: {
-                        ...transform,
-                        output: async (stored: DBPrimitive) => {
-                            const value = transform?.output ? await transform.output(stored) : stored
-                            if (typeof value !== 'string') return value
-                            const decoded: unknown = JSON.parse(value)
-                            if (typeof decoded === 'string')
-                                throw new Error('Feedback JSON root strings require a native string field')
-                            return decoded
-                        },
+function applicationFields(fields: FeedbackFields): Record<string, DBFieldAttribute> {
+    const entries: [string, DBFieldAttribute][] = Object.entries(fields).map(([name, field]) => {
+        const { transform: rawTransform, ...rest } = field
+        const transform: NonNullable<DBFieldAttribute['transform']> | undefined = rawTransform
+            ? {
+                  ...(rawTransform.input
+                      ? {
+                            input: (value: DBPrimitive) =>
+                                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Better Auth DBFieldAttribute transform expects DBPrimitive while runtime values are validated by prepare().
+                                rawTransform.input!(value) as DBPrimitive | Promise<DBPrimitive>,
+                        }
+                      : {}),
+                  ...(rawTransform.output
+                      ? {
+                            output: (value: DBPrimitive) =>
+                                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Better Auth DBFieldAttribute transform expects DBPrimitive at runtime.
+                                rawTransform.output!(value) as DBPrimitive | Promise<DBPrimitive>,
+                        }
+                      : {}),
+              }
+            : undefined
+        if (!['json', 'string[]', 'number[]'].includes(String(field.type))) {
+            return [name, { ...rest, ...(transform !== undefined ? { transform } : {}) }]
+        }
+        // Native adapter decoding otherwise revives ISO-looking JSON/array strings as Dates.
+        // Decode at the supported field-transform boundary, preserving the user's transform exactly once.
+        const userOutput = rawTransform?.output
+        return [
+            name,
+            {
+                ...rest,
+                transform: {
+                    ...transform,
+                    output: async (stored: DBPrimitive): Promise<DBPrimitive> => {
+                        const value = userOutput ? await userOutput(stored) : stored
+                        if (typeof value !== 'string') {
+                            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Preserves DBFieldAttribute output signature for non-string transformed values.
+                            return value as DBPrimitive
+                        }
+                        const decoded: unknown = JSON.parse(value)
+                        if (typeof decoded === 'string')
+                            throw new Error('Feedback JSON root strings require a native string field')
+                        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON.parse result for non-string roots is DBPrimitive.
+                        return decoded as DBPrimitive
                     },
                 },
-            ]
-        }),
-    )
+            },
+        ]
+    })
+    return Object.fromEntries(entries)
 }
-export function modelFields(definition: FeedbackModels[string]): FeedbackFields {
+export function modelFields(definition: FeedbackModels[string]): Record<string, DBFieldAttribute> {
     return {
         ...(definition.idempotency !== false ? submissionFields : {}),
         ...Object.fromEntries(
@@ -524,7 +549,7 @@ function normalizeJsonValue(
     return { ok: false }
 }
 
-export function normalizeFieldValue(field: DBFieldAttribute, value: unknown): unknown {
+export function normalizeFieldValue(field: Pick<FeedbackField, 'type' | 'transform'>, value: unknown): unknown {
     let next = field.type === 'date' && typeof value === 'string' ? new Date(value) : value
     if (field.type === 'json' && next !== null && next !== undefined && !field.transform?.input) {
         if (!Array.isArray(next) && !object(next))
@@ -536,7 +561,7 @@ export function normalizeFieldValue(field: DBFieldAttribute, value: unknown): un
     return next
 }
 
-export function storageValue(field: DBFieldAttribute, value: unknown): boolean {
+export function storageValue(field: Pick<FeedbackField, 'type' | 'required'>, value: unknown): boolean {
     if (value === undefined || value === null) return field.required === false
     if (Array.isArray(field.type)) return typeof value === 'string' && field.type.includes(value)
     switch (field.type) {
@@ -587,7 +612,8 @@ export async function validateOmittedFields(fields: FeedbackFields, keys: readon
             }
         }
         value = normalizeFieldValue(field, value)
-        if (!storageValue(field, value)) fail('FIELDS', 'Feedback value is incompatible with its native storage type')
+        if (!(field.transform?.input && value !== null && value !== undefined) && !storageValue(field, value))
+            fail('FIELDS', 'Feedback value is incompatible with its native storage type')
     }
 }
 
@@ -649,7 +675,10 @@ export async function prepare(
             }
         }
         value = normalizeFieldValue(field, value)
-        if (!storageValue(field, value) || (generated && value === undefined))
+        if (
+            (!(field.transform?.input && value !== null && value !== undefined) && !storageValue(field, value)) ||
+            (generated && value === undefined)
+        )
             fail('FIELDS', 'Feedback value is incompatible with its native storage type')
         if (value !== undefined) result[key] = value
     }

@@ -1,5 +1,6 @@
 /* oxlint-disable no-await-in-loop -- Bulk items are ordered independent mutations, including repeated record IDs. */
 /* oxlint-disable typescript/no-unsafe-type-assertion -- Runtime schemas and shared service validate dynamic model records; generic endpoint declarations preserve model inference. */
+import type { DBFieldAttribute } from '@better-auth/core/db'
 import type { BetterAuthPlugin } from 'better-auth'
 import { APIError, createAuthEndpoint, getAuthoritativeSessionFromCtx } from 'better-auth/api'
 import * as z from 'zod'
@@ -59,6 +60,7 @@ export type {
     FeedbackDeleteResult,
     FeedbackField,
     FeedbackFields,
+    FeedbackFieldTransform,
     FeedbackHook,
     FeedbackHookContext,
     FeedbackHookResult,
@@ -430,8 +432,11 @@ export function feedback<
     const schema = buildSchema(options.models) as {
         [K in keyof M & string as `feedback_${K}`]: {
             modelName: string
-            fields: M[K]['fields'] &
-                typeof baseFields &
+            fields: {
+                [P in keyof M[K]['fields']]: Omit<M[K]['fields'][P], 'transform'> & {
+                    transform?: DBFieldAttribute['transform']
+                }
+            } & typeof baseFields &
                 (M[K] extends { idempotency: false } ? {} : typeof submissionFields)
         }
     }

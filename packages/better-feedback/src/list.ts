@@ -1,9 +1,8 @@
-import type { DBFieldAttribute } from '@better-auth/core/db'
 import type { DBAdapter, Where } from '@better-auth/core/db/adapter'
 
 import { digest, pack, unpack } from './canonical'
 import { fail, filterOperators, object, present, recordFields, scalarTypes, storageValue, tableName } from './schema'
-import type { FeedbackListQuery, FeedbackModel, StoredRecord } from './types'
+import type { FeedbackField, FeedbackListQuery, FeedbackModel, StoredRecord } from './types'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -49,7 +48,7 @@ export function compareId(a: string, b: string, serial: boolean): number {
     return serial ? Number(a) - Number(b) : compareUtf8(a, b)
 }
 
-function scalar(definition: FeedbackModel, name: string): DBFieldAttribute {
+function scalar(definition: FeedbackModel, name: string): FeedbackField {
     const fields = recordFields(definition.fields)
     const field = Object.hasOwn(fields, name) ? fields[name] : undefined
     if (
@@ -75,7 +74,7 @@ export function validateList(definition: FeedbackModel) {
         }
     }
 }
-function queryValue(field: DBFieldAttribute, value: unknown): Where['value'] {
+function queryValue(field: FeedbackField, value: unknown): Where['value'] {
     const parsed = field.type === 'date' && typeof value === 'string' ? new Date(value) : value
     if (!storageValue(field, parsed) || parsed === undefined) fail('QUERY', 'Invalid feedback query value')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- scalar and storageValue restrict the native predicate type.
@@ -87,7 +86,7 @@ function sameKey(a: Where['value'], b: Where['value']): boolean {
 }
 function orderTies(
     rows: StoredRecord[],
-    field: DBFieldAttribute,
+    field: FeedbackField,
     key: string,
     direction: 'asc' | 'desc',
     serial: boolean,
